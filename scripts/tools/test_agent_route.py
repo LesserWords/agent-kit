@@ -114,6 +114,11 @@ def test_delegation():
     assert not ar.delegable(REG, lookup, 1, "open")
     assert not ar.delegable(REG, {**lookup, "risk": "medium"}, 5, "open")
     assert not ar.delegable(REG, {**ar.DEFAULT_TAGS, "type": "edit"}, 5, "open")
+    assert ar.delegable(REG, {**lookup, "size": "M"}, 0, "open")  # no --files: size M stands for 3+ files
+    assert not ar.delegable(REG, {**lookup, "size": "S"}, 0, "open")
+    assert ar.subtask_hint(REG, {**ar.DEFAULT_TAGS, "type": "design"}, "open")
+    assert ar.subtask_hint(REG, lookup, "open") is None
+    assert ar.subtask_hint(REG, {**ar.DEFAULT_TAGS, "type": "design"}, "personal") is None
 
 def test_detect_harness():
     def which(*names):

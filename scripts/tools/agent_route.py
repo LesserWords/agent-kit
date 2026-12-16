@@ -145,8 +145,17 @@ def pick(reg, harness, tier, effort, egress, prefer=(), environ=os.environ):
 def delegable(reg, tags, files, egress):
     d = reg["delegation"]
     risks = reg["task_tags"]["risk"]
+    files = files or (d["min_files"] if tags.get("size") in ("M", "L") else 0)  # no --files: M and L mean "a few files" or more
     return (tags["type"] in d["types"] and risks.index(tags["risk"]) <= risks.index(d["max_risk"])
             and files >= d["min_files"] and allowed(reg, d["provider"], egress))
+
+def subtask_hint(reg, tags, egress):
+    """A task that may not delegate can still have read-only parts that may; say so when this repo allows delegation."""
+    d = reg["delegation"]
+    if tags["type"] in d["types"] or not allowed(reg, d["provider"], egress):
+        return None
+    return (f"read-only parts ({', '.join(d['types'])}) may still delegate: route each on its own, e.g. "
+            f"--type {d['types'][1]} --size M --complexity low --risk low --files N")
 
 def escalate(reg, rung):
     ladder = reg["ladder"]
@@ -505,7 +514,8 @@ def doctor(reg, repo="."):
     if delegate and not allowed(reg, d["provider"], egress):
         say("skip", "delegation", f"{d['provider']} is not allowed for {egress} code")
         delegate = None
-    print(f"DELEGATE: {delegate}" if delegate else "DELEGATE: none; use a fast-tier subagent for read-only work")
+    print(f'DELEGATE (only when a route says "may delegate"): {delegate}' if delegate
+          else "DELEGATE: none; use a fast-tier subagent for read-only work")
     return 1 if missing else 0
 
 # --- onboard (a person's machine) and protect (a GitHub repo) -------------
@@ -772,6 +782,8 @@ def main(argv=None):
         if res["delegate"]:
             d = reg["delegation"]
             print(f"may delegate read-only to {d['harness']} ({d['model']})")
+        elif hint := subtask_hint(reg, res["tags"], egress):
+            print(hint)
     return 0
 
 if __name__ == "__main__":
