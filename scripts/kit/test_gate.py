@@ -68,7 +68,7 @@ def test_covered_reads_newest_status():
     assert g.covered([{**ok, "context": "ci"}], release=False) == []
 
 def test_run_writes_receipt_and_reruns_only_what_failed():
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         work = repo(tmp)
         (work / "fail-api").write_text("", encoding="utf-8")
         assert g.run(work) == 1
@@ -80,7 +80,7 @@ def test_run_writes_receipt_and_reruns_only_what_failed():
         assert g.run(work) == 0, "a rerun on the same commit skips what passed"
 
 def test_plan_without_receipt_runs_every_touched_area_and_with_one_skips():
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         work = repo(tmp)
         env = {"BASE_SHA": g.git("rev-parse", "origin/main", cwd=work), "HEAD_SHA": g.git("rev-parse", "HEAD", cwd=work), "HEAD_REF": "feat"}
         assert g.plan(env, statuses=[], root=work) == ["heavy", "api"]
@@ -94,7 +94,7 @@ def test_plan_without_receipt_runs_every_touched_area_and_with_one_skips():
         assert out.read_text(encoding="utf-8") == 'areas=["api"]\n'
 
 def test_ci_runs_setup_level_and_area():
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         work = repo(tmp)
         assert g.ci("essential", work) == 0
         assert g.ci("web", work) == 0, "ci: [] runs nothing and passes"
@@ -102,7 +102,7 @@ def test_ci_runs_setup_level_and_area():
         assert g.ci("nope", work) == 2
 
 def test_install_hook_once_and_never_over_another():
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         work = repo(tmp)
         assert g.install_hook(work) == 0
         hook = work / ".git" / "hooks" / "pre-push"
