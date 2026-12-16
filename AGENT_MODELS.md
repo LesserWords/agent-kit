@@ -34,6 +34,8 @@ Rules that never change with the route: review agents run on `heavy` set explici
   ```
 - `.agents/project.yaml` in a repo: `egress: open | private | personal`, and `checks` with three levels: `essential` (before each commit and in CI), `heavy` (before each push) and `deep` (on request). `agent-route check --level <level>` runs them.
 - Keys stay in your environment or your tools' own config. The kit only checks that the variable exists.
+- **New machine or new collaborator:** in a clone of the kit, `uv run scripts/tools/agent_route.py onboard` shows what it would set up and runs `doctor`; `--write` creates `local.yaml` (detected tool, reachable providers) and adds a short pointer to the global rules of each agent tool set up there (`~/.claude/CLAUDE.md`, `~/.gemini/GEMINI.md`, `~/.codex/AGENTS.md`). It names the PATH installer and, when gbrain is installed, the command to index the kit in their own brain. Each collaborator keeps their own gbrain; the kit holds only what is shared. Ready means `doctor` shows no `[MISS]`.
+- **Working with others on a GitHub repo:** `agent-route protect --repo .` shows a `.github/CODEOWNERS` seed and the base branch's protection (PRs only, one code-owner approval, stale approvals dismissed, no force pushes or deletions, the gate's `essential` job required when the repo has it; admins not enforced, so a sole maintainer can still merge with `--admin`). `--apply` writes CODEOWNERS and sets it. Private repos on GitHub Free have no branch protection.
 
 ## New project with agents
 

@@ -226,6 +226,48 @@ def test_adopt_gate_adds_gate_and_ci_seed_and_tracks_drift():
         ar.write(Path(tmp, ".agents/gate.py"), "edited\n")
         assert ar.kit_state(tmp) == [".agents/gate.py edited in this repo"]
 
+def test_onboard_seeds_local_yaml_and_pointers_then_is_a_no_op():
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp)
+        (home / ".claude").mkdir()
+        ar.write(home / ".claude" / "CLAUDE.md", "# mine\n")
+        (home / ".gemini").mkdir()
+        bins = {"git", "uv", "claude"}
+        which = lambda b: f"/bin/{b}" if b in bins else None  # noqa: E731
+        actions, notes = ar.onboard_plan(REG, home=home, which=which, environ={})
+        assert ("ok", "git", ar.REQUIRED_BINS["git"]) in notes
+        assert any(n[:2] == ("todo", "PATH") for n in notes)
+        assert [(v, Path(p).relative_to(home).as_posix()) for v, p, _ in actions] == [
+            ("create", ".config/agent-kit/local.yaml"), ("append", ".claude/CLAUDE.md"), ("create", ".gemini/GEMINI.md")]
+        local = ar.yaml.safe_load(actions[0][2])
+        assert local["harness"] == "claude-code" and "anthropic" in local["providers"]
+        ar.apply_actions(actions)
+        assert ar.read(home / ".claude" / "CLAUDE.md").startswith("# mine\n\n## Agent kit")
+        assert ar.onboard_plan(REG, home=home, which=which, environ={})[0] == []
+        missing = ar.onboard_plan(REG, home=home, which=lambda b: None, environ={})[1]
+        assert ("MISS", "uv", ar.REQUIRED_BINS["uv"]) in missing
+
+def test_protect_payload_and_codeowners():
+    with tempfile.TemporaryDirectory() as tmp:
+        p = ar.protection(tmp)
+        assert p["required_status_checks"] is None and p["enforce_admins"] is False
+        assert p["required_pull_request_reviews"]["require_code_owner_reviews"] is True
+        assert p["allow_force_pushes"] is False and p["allow_deletions"] is False
+        ar.write(Path(tmp, ar.CI_PATH), "x\n")
+        assert ar.protection(tmp)["required_status_checks"] == {"strict": False, "contexts": ["essential"]}
+    current = {"required_status_checks": {"strict": True, "contexts": ["test", "web"]},
+               "required_pull_request_reviews": {"required_approving_review_count": 2, "dismiss_stale_reviews": False},
+               "enforce_admins": {"enabled": True}, "required_linear_history": {"enabled": True},
+               "restrictions": {"users": [{"login": "u"}], "teams": [], "apps": []}}
+    ours = {**ar.protection("."), "required_status_checks": {"strict": False, "contexts": ["essential"]}}
+    m = ar.merge_protection(current, ours)
+    assert m["required_status_checks"] == {"strict": True, "contexts": ["essential", "test", "web"]}
+    assert m["required_pull_request_reviews"]["required_approving_review_count"] == 2
+    assert m["required_pull_request_reviews"]["dismiss_stale_reviews"] is True, "ours tightens"
+    assert m["enforce_admins"] is True and m["required_linear_history"] is True and m["restrictions"]["users"] == ["u"]
+    assert ar.merge_protection(None, ours) == ours
+    assert ar.codeowners_seed(["@a", "@b/team"]).splitlines()[2:] == ["* @a @b/team", ".agents/ @a @b/team", ".github/ @a @b/team"]
+
 def test_adopt_keeps_the_repos_egress():
     with tempfile.TemporaryDirectory() as tmp:
         apply(tmp, egress="open")

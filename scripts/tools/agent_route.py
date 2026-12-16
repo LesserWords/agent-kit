@@ -501,6 +501,98 @@ def doctor(reg, repo="."):
     print(f"DELEGATE: {delegate}" if delegate else "DELEGATE: none; use a fast-tier subagent for read-only work")
     return 1 if missing else 0
 
+# --- onboard (a person's machine) and protect (a GitHub repo) -------------
+
+GLOBAL_RULES = {"claude": ".claude/CLAUDE.md", "gemini": ".gemini/GEMINI.md", "codex": ".codex/AGENTS.md"}
+POINTER = """
+## Agent kit
+Before multi-step work, pick the model and effort for the task: `agent-route route --type … --size … --complexity … --risk …`
+(or `--issue <n>`), and `agent-route escalate --from <tier>/<effort>` when it gets stuck. `agent-route doctor` once per session.
+Registry and terms: {registry}. In a repo with `.agents/project.yaml`, keep code inside its `egress` class and run its checks.
+"""
+
+def onboard_plan(reg, home=HOME, which=shutil.which, environ=os.environ):
+    """(actions, notes): what a new machine needs. Actions are (verb, path, text); nothing here writes."""
+    actions, notes = [], []
+    for name, why in REQUIRED_BINS.items():
+        notes.append(("ok" if which(name) else "MISS", name, why))
+    local = Path(environ.get("AGENT_KIT_LOCAL") or home / ".config" / "agent-kit" / "local.yaml")
+    if not local.is_file():
+        reach = [n for n in reg["providers"] if has_access(reg, n, environ, detect_harness(reg, environ, which))]
+        actions.append(("create", str(local),
+                        "# agent-kit settings for this machine only (agent-route onboard). Edit freely.\n"
+                        f"harness: {detect_harness(reg, environ, which)}   # the agent tool you use most: {', '.join(reg['harnesses'])}\n"
+                        f"providers: {json.dumps(reach)}   # the ones you can use, in order of preference\n"))
+    pointer = POINTER.format(registry=REGISTRY)
+    for tool, rel in GLOBAL_RULES.items():
+        path = home / rel
+        if not path.parent.is_dir():
+            continue  # tool not set up on this machine
+        text = read(path) if path.is_file() else ""
+        if "agent-route" not in text:
+            actions.append(("append" if text else "create", str(path), pointer))
+    if not which("agent-route"):
+        script = "powershell -ExecutionPolicy Bypass -File scripts\\install\\install-agent-route.ps1" if os.name == "nt" else "sh scripts/install/install-agent-route.sh"
+        notes.append(("todo", "PATH", f"`agent-route` is not on PATH: from {ROOT} run {script}"))
+    if (ROOT / "AGENT_MODELS.md").is_file():  # a kit clone; the owner's own copy is indexed from their notes
+        gbrain = which("gbrain")
+        if not gbrain:
+            notes.append(("skip", "gbrain", "not installed; agents read AGENT_MODELS.md directly"))
+        elif str(ROOT) in run([gbrain, "sources", "list"])[1]:
+            notes.append(("ok", "gbrain", "this kit clone is a source"))
+        else:
+            notes.append(("todo", "gbrain", f'index the kit in your own gbrain: gbrain sources add agent-kit "{ROOT}"'))
+    return actions, notes
+
+def apply_actions(actions):
+    for verb, path, text in actions:
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a" if verb == "append" else "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+
+def codeowners_seed(owners):
+    return ("# Who reviews what (agent-route protect). Owned by this repo: edit freely.\n"
+            "# Agent settings and CI change how every agent and check here behaves.\n"
+            f"* {' '.join(owners)}\n.agents/ {' '.join(owners)}\n.github/ {' '.join(owners)}\n")
+
+def protection(repo_root, reviews=1):
+    """Branch protection for the base branch: PRs only, code-owner review, no force pushes or deletions.
+    With the kit's gate workflow, its `essential` job is a required check. Admins are not enforced, so a
+    sole maintainer can still merge (gh pr merge --admin) until a second reviewer joins."""
+    gate = Path(repo_root, CI_PATH).is_file()
+    return {"required_status_checks": {"strict": False, "contexts": ["essential"]} if gate else None,
+            "enforce_admins": False,
+            "required_pull_request_reviews": {"required_approving_review_count": reviews,
+                                              "require_code_owner_reviews": True, "dismiss_stale_reviews": True},
+            "restrictions": None, "allow_force_pushes": False, "allow_deletions": False,
+            "required_conversation_resolution": True}
+
+def merge_protection(current, ours):
+    """A branch already protected keeps everything it requires: its checks, a higher review count, enforced
+    admins, restrictions and other locks. Ours only adds to it. `current` is GET .../protection, or None."""
+    if not current:
+        return ours
+    out = json.loads(json.dumps(ours))
+    on = lambda key: bool((current.get(key) or {}).get("enabled"))  # noqa: E731
+    checks = current.get("required_status_checks") or {}
+    contexts = sorted(set(checks.get("contexts") or []) | set((out["required_status_checks"] or {}).get("contexts") or []))
+    if contexts:
+        out["required_status_checks"] = {"strict": bool(checks.get("strict")), "contexts": contexts}
+    reviews = current.get("required_pull_request_reviews") or {}
+    mine = out["required_pull_request_reviews"]
+    mine["required_approving_review_count"] = max(mine["required_approving_review_count"], reviews.get("required_approving_review_count") or 0)
+    for key in ("require_code_owner_reviews", "dismiss_stale_reviews", "require_last_push_approval"):
+        mine[key] = mine.get(key, False) or bool(reviews.get(key))
+    out["enforce_admins"] = on("enforce_admins")
+    r = current.get("restrictions")
+    if r:
+        out["restrictions"] = {"users": [u["login"] for u in r.get("users", [])], "teams": [t["slug"] for t in r.get("teams", [])],
+                               "apps": [a["slug"] for a in r.get("apps", [])]}
+    for key in ("required_linear_history", "block_creations", "lock_branch", "allow_fork_syncing"):
+        if on(key):
+            out[key] = True
+    return out
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -531,6 +623,14 @@ def main(argv=None):
     stp = sub.add_parser("stats")
     stp.add_argument("--days", type=int, default=30)
     stp.add_argument("--json", action="store_true")
+    ob = sub.add_parser("onboard")
+    ob.add_argument("--write", action="store_true", help="create local.yaml and add the pointer to each tool's global rules")
+    pr = sub.add_parser("protect")
+    pr.add_argument("--repo", default=".", help="local checkout; default: current folder")
+    pr.add_argument("--github", help="owner/name; default: the checkout's GitHub repo")
+    pr.add_argument("--branch", help="default: base in .agents/project.yaml, else the GitHub default branch")
+    pr.add_argument("--owners", nargs="+", help="CODEOWNERS entries (@user or @org/team); default: your gh login")
+    pr.add_argument("--apply", action="store_true", help="write CODEOWNERS and set the protection; default prints both")
     ck = sub.add_parser("check")
     ck.add_argument("--level", choices=LEVELS, required=True)
     ck.add_argument("--repo", default=".")
@@ -539,6 +639,52 @@ def main(argv=None):
 
     if a.cmd == "doctor":
         return doctor(reg, a.repo)
+    if a.cmd == "onboard":
+        actions, notes = onboard_plan(reg)
+        for level, name, detail in notes:
+            say(level, name, detail)
+        for verb, path, _ in actions:
+            say("write" if a.write else "todo", verb, path)
+        if a.write:
+            apply_actions(actions)
+        if actions and not a.write:
+            print("dry run: rerun with --write to apply")
+        print()
+        return doctor(reg, ".")
+    if a.cmd == "protect":
+        gh_args = gh_repo_args(a.github)
+        code, info = run(["gh", "repo", "view", *gh_args, "--json", "nameWithOwner,defaultBranchRef,visibility"])
+        if code:
+            sys.exit(f"gh repo view failed: {info.strip()}")
+        info = json.loads(info)
+        name = info["nameWithOwner"]
+        branch = a.branch or load_yaml(Path(a.repo, ".agents", "project.yaml")).get("base") or info["defaultBranchRef"]["name"]
+        owners = a.owners or ["@" + run(["gh", "api", "user", "-q", ".login"])[1].strip()]
+        co = next((Path(a.repo, d, "CODEOWNERS") for d in (".github", ".", "docs") if Path(a.repo, d, "CODEOWNERS").is_file()), None)
+        if co:
+            say("ok", "CODEOWNERS", f"{co} exists; left as it is")
+        elif a.apply:
+            write(Path(a.repo, ".github", "CODEOWNERS"), codeowners_seed(owners))
+            say("write", "CODEOWNERS", ".github/CODEOWNERS: commit it")
+        else:
+            say("todo", "CODEOWNERS", ".github/CODEOWNERS:\n" + codeowners_seed(owners))
+        code, current = run(["gh", "api", f"repos/{name}/branches/{branch}/protection"])
+        current = json.loads(current) if code == 0 else None
+        want = merge_protection(current, protection(a.repo))
+        body = json.dumps(want)
+        say("note", f"{name}@{branch}", "protected now: --apply keeps what it requires and adds the kit's rules" if current else "not protected now")
+        if not a.apply:
+            print(f"gh api -X PUT repos/{name}/branches/{branch}/protection --input - <<'EOF'\n{json.dumps(want, indent=2)}\nEOF")
+            print("dry run: rerun with --apply to set it")
+            return 0
+        r = subprocess.run(["gh", "api", "-X", "PUT", f"repos/{name}/branches/{branch}/protection", "--input", "-"],
+                           input=body, capture_output=True, text=True, encoding="utf-8")
+        if r.returncode:
+            plan_limit = "Upgrade to GitHub Pro" in r.stdout + r.stderr or "403" in r.stderr
+            sys.exit(f"protection not set ({info['visibility'].lower()} repo): " + (
+                "this plan has no branch protection for private repos; the local gate and CODEOWNERS still apply" if plan_limit else r.stderr.strip()))
+        say("ok", f"{name}@{branch}", "protected: PRs only, code-owner review, no force pushes" + (", essential check required" if Path(a.repo, CI_PATH).is_file() else ""))
+        return 0
     if a.cmd == "check":
         return run_checks(a.repo, a.level)
     if a.cmd in ("adopt", "init"):

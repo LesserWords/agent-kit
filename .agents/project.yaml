@@ -1,0 +1,9 @@
+# agent-kit's own settings (published as .agents/project.yaml).
+egress: open   # public code: any provider may see it
+base: main
+checks:
+  essential:
+    - "uv run scripts/tools/test_agent_route.py"
+    - "uv run --with pyyaml python scripts/kit/test_gate.py"
+  heavy: []
+  deep: []
