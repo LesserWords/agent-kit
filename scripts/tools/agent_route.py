@@ -17,6 +17,9 @@ in order of preference) and `harness:` (default tool). Per repo: .agents/project
   agent-route adopt [--repo .] [--egress open] [--write] # kit rules, .agents/project.yaml and lock; dry run by default
   agent-route init  ...                                  # same as adopt, for a new repo
   agent-route check --level essential|heavy|deep [--repo .]
+  agent-route stats [--days 30] [--json]                 # how routing went: escalation rate, catch-all share, tiers
+route and escalate append one line to ~/.local/state/agent-kit/routes.jsonl ($AGENT_KIT_STATE; AGENT_KIT_NO_LOG=1 turns it off):
+tags, tier, harness, provider and the repo folder name, never task text.
 `agent-route` is the shim from scripts/install/install-agent-route.*; without it:
   uv run scripts/tools/agent_route.py <command>
 """
@@ -28,6 +31,7 @@ import re
 import shutil
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import yaml
@@ -38,6 +42,7 @@ REGISTRY = Path(
     or next((p for p in (ROOT / "90 System" / "Agent models.md", ROOT / "AGENT_MODELS.md") if p.is_file()), ROOT / "AGENT_MODELS.md")
 )
 HOME = Path.home()
+STATE = Path(os.environ.get("AGENT_KIT_STATE") or HOME / ".local" / "state" / "agent-kit" / "routes.jsonl")
 LOCAL = Path(os.environ.get("AGENT_KIT_LOCAL") or HOME / ".config" / "agent-kit" / "local.yaml")
 DEFAULT_TAGS = {"type": "edit", "size": "M", "complexity": "medium", "risk": "low"}
 MODEL_TIER = {"haiku": "fast", "sonnet": "default", "opus": "heavy"}  # matched as substrings of an agent's model:
@@ -99,9 +104,10 @@ def check_tags(reg, tags):
 def route(reg, tags):
     tags = {**DEFAULT_TAGS, **{k: v for k, v in tags.items() if v}}
     check_tags(reg, tags)
-    for rule in reg["routing"]:
+    for i, rule in enumerate(reg["routing"]):
         if all(tags.get(k) in vals for k, vals in rule["when"].items()):
-            return {"tier": rule["tier"], "effort": rule["effort"], "pin": bool(rule.get("pin")), "tags": tags}
+            return {"tier": rule["tier"], "effort": rule["effort"], "pin": bool(rule.get("pin")), "tags": tags,
+                    "rule": i, "catch_all": not rule["when"]}
     sys.exit("no routing rule matched; the registry needs a catch-all rule with when: {}")
 
 def model_for(reg, provider, tier, effort):
@@ -143,6 +149,54 @@ def escalate(reg, rung):
         sys.exit(f"{rung!r} is not on the ladder {ladder}")
     i = ladder.index(rung)
     return ladder[i + 1] if i + 1 < len(ladder) else None
+
+# --- usage log ------------------------------------------------------------
+
+def log_event(event, path=None):
+    if os.environ.get("AGENT_KIT_NO_LOG"):
+        return
+    code, top = run(["git", "rev-parse", "--show-toplevel"])
+    event = {"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+             "repo": Path(top.strip()).name if code == 0 else Path.cwd().name, **event}
+    try:
+        path = Path(path or STATE)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(event) + "\n")
+    except OSError:
+        pass  # the log is a convenience; routing never fails because of it
+
+def read_events(path=None):
+    try:
+        lines = Path(path or STATE).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    out = []
+    for line in lines:
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            continue
+    return out
+
+def stats(events, days=30, now=None):
+    """Shares are None when there were no routes: no data is not the same as zero."""
+    since = (now or datetime.now(timezone.utc)) - timedelta(days=days)
+    recent = [e for e in events if datetime.fromisoformat(e["ts"]) >= since]
+    routes = [e for e in recent if e.get("kind") == "route"]
+    escal = [e for e in recent if e.get("kind") == "escalate"]
+    n = len(routes)
+    share = (lambda k: round(sum(1 for e in routes if k(e)) / n, 2) if n else None)
+    tiers, repos, rungs = {}, {}, {}
+    for e in routes:
+        tiers[e["tier"]] = tiers.get(e["tier"], 0) + 1
+        repos[e["repo"]] = repos.get(e["repo"], 0) + 1
+    for e in escal:
+        rungs[e["from"]] = rungs.get(e["from"], 0) + 1
+    return {"days": days, "routes": n, "escalations": len(escal),
+            "escalation_rate": round(len(escal) / n, 2) if n else None,
+            "catch_all_share": share(lambda e: e.get("catch_all")), "heavy_share": share(lambda e: e["tier"] == "heavy"),
+            "tiers": tiers, "repos": repos, "escalated_from": dict(sorted(rungs.items(), key=lambda kv: -kv[1]))}
 
 # --- project kit ----------------------------------------------------------
 
@@ -465,6 +519,9 @@ def main(argv=None):
         ad.add_argument("--egress", help="class for a new .agents/project.yaml; default: the registry default")
         ad.add_argument("--write", action="store_true", help="apply; default prints what would change")
         ad.add_argument("--force", action="store_true", help="replace a kit file edited in the repo")
+    stp = sub.add_parser("stats")
+    stp.add_argument("--days", type=int, default=30)
+    stp.add_argument("--json", action="store_true")
     ck = sub.add_parser("check")
     ck.add_argument("--level", choices=LEVELS, required=True)
     ck.add_argument("--repo", default=".")
@@ -494,7 +551,23 @@ def main(argv=None):
         return 1 if problems else 0
     if a.cmd == "escalate":
         nxt = escalate(reg, a.rung)
+        log_event({"kind": "escalate", "from": a.rung, "to": nxt})
         print(nxt or "top of the ladder: stop and ask the owner")
+        return 0
+    if a.cmd == "stats":
+        st = stats(read_events(), a.days)
+        if a.json:
+            print(json.dumps(st))
+            return 0
+        if not st["routes"]:
+            print(f"no routes logged in {a.days} days ({STATE})")
+            return 0
+        print(f"{st['routes']} routes, {st['escalations']} escalations in {a.days} days · escalation rate {st['escalation_rate']}"
+              f" · catch-all {st['catch_all_share']} · heavy {st['heavy_share']}")
+        print("tiers: " + ", ".join(f"{k} {v}" for k, v in st["tiers"].items()))
+        print("repos: " + ", ".join(f"{k} {v}" for k, v in st["repos"].items()))
+        if st["escalated_from"]:
+            print("escalated from: " + ", ".join(f"{k} {v}" for k, v in st["escalated_from"].items()))
         return 0
     if a.cmd == "labels":
         for name, color in label_specs(reg):
@@ -523,6 +596,8 @@ def main(argv=None):
         sys.exit(f"--egress {egress!r} is not one of {list(reg['egress'])}")
     res.update(harness=harness, egress=egress, **pick(reg, harness, res["tier"], res["effort"], egress, local.get("providers") or ()),
                next=escalate(reg, f"{res['tier']}/{res['effort']}"), delegate=delegable(reg, res["tags"], a.files, egress))
+    log_event({"kind": "route", "tags": res["tags"], "tier": res["tier"], "effort": res["effort"], "rule": res["rule"],
+               "catch_all": res["catch_all"], "harness": harness, "provider": res["provider"]})
     if a.json:
         print(json.dumps(res))
     else:

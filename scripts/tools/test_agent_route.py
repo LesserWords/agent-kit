@@ -28,6 +28,7 @@ def test_routes():
     for tags, want in cases:
         r = ar.route(REG, tags)
         assert (r["tier"], r["effort"], r["pin"]) == want, (tags, r)
+    assert ar.route(REG, {})["catch_all"] and not ar.route(REG, {"type": "review"})["catch_all"]
 
 def test_every_routed_rung_is_on_the_ladder():
     for rule in REG["routing"]:
@@ -221,6 +222,30 @@ def test_run_checks():
         ar.write(Path(tmp, ".agents/project.yaml"), 'checks:\n  essential: ["exit 0", "exit 3", "exit 0"]\n  heavy: []\n')
         assert ar.run_checks(tmp, "essential") == 3
         assert ar.run_checks(tmp, "heavy") == 0
+
+def test_stats():
+    from datetime import datetime, timezone
+    now = datetime(2026, 12, 31, tzinfo=timezone.utc)
+    ev = [
+        {"ts": "2026-12-30T10:00:00+00:00", "kind": "route", "repo": "a", "tier": "default", "catch_all": True},
+        {"ts": "2026-12-30T11:00:00+00:00", "kind": "route", "repo": "a", "tier": "heavy", "catch_all": False},
+        {"ts": "2026-12-29T11:00:00+00:00", "kind": "route", "repo": "b", "tier": "default", "catch_all": True},
+        {"ts": "2026-12-30T12:00:00+00:00", "kind": "escalate", "repo": "a", "from": "default/medium", "to": "default/high"},
+        {"ts": "2026-10-01T12:00:00+00:00", "kind": "route", "repo": "old", "tier": "fast", "catch_all": False},
+    ]
+    st = ar.stats(ev, 30, now)
+    assert (st["routes"], st["escalations"], st["escalation_rate"], st["catch_all_share"], st["heavy_share"]) == (3, 1, 0.33, 0.67, 0.33)
+    assert st["repos"] == {"a": 2, "b": 1} and st["escalated_from"] == {"default/medium": 1}
+    empty = ar.stats([], 30, now)
+    assert empty["escalation_rate"] is None and empty["catch_all_share"] is None
+
+def test_log_roundtrip():
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp, "s", "routes.jsonl")
+        ar.log_event({"kind": "route", "tier": "fast", "catch_all": False}, path)
+        path.open("a", encoding="utf-8").write("not json\n")
+        ev = ar.read_events(path)
+        assert len(ev) == 1 and ev[0]["kind"] == "route" and "repo" in ev[0] and "ts" in ev[0]
 
 if __name__ == "__main__":
     tests = [v for k, v in dict(globals()).items() if k.startswith("test_")]
