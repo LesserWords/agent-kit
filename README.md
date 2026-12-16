@@ -4,6 +4,7 @@ An open kit for agent work in any repo, with any agent tool and any model provid
 
 - **[AGENT_MODELS.md](AGENT_MODELS.md)**: terms, how agents use it, per-user and per-repo settings, and the registry: providers, harnesses (Claude Code, agy, opencode, Codex, Pi, chat apps), egress classes, task tags, routing rules, escalation ladder and agent roles. Agents and knowledge bases read this page.
 - `scripts/tools/agent_route.py`: the router (`doctor`, `route`, `escalate`, `labels`). Needs [uv](https://docs.astral.sh/uv/); dependencies are declared in the script.
+- `scripts/kit/agent-kit-rules.tmpl`: the rules `agent-route adopt` copies into a repo as `.agents/rules/agent-kit.md`.
 - `scripts/install/`: puts `agent-route` on PATH (Windows: `install-agent-route.ps1`, Linux and macOS: `install-agent-route.sh`).
 
 ```
@@ -12,6 +13,8 @@ agent-route doctor
 agent-route route --type feature --size M --complexity medium --risk low
 ```
 
-Planned: project setup for new and existing repos (`init`, `adopt`), local heavy checks and review with essential CI checks, and onboarding for contributors.
+Set up a repo, new or existing: `agent-route adopt --repo . [--egress open]` shows what it would write; add `--write` to apply. Then `agent-route check --level essential|heavy|deep` runs the repo's checks.
+
+Planned: local heavy review with a receipt that CI verifies, and onboarding for contributors.
 
 MIT licensed.

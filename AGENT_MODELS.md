@@ -31,12 +31,17 @@ Rules that never change with the route: review agents run on `heavy` set explici
   providers: [anthropic, openrouter, local]   # the ones you can use, in order of preference
   harness: opencode                           # default tool when none is detected
   ```
-- `.agents/project.yaml` in a repo: `egress: open | private | personal`.
+- `.agents/project.yaml` in a repo: `egress: open | private | personal`, and `checks` with three levels: `essential` (before each commit and in CI), `heavy` (before each push) and `deep` (on request). `agent-route check --level <level>` runs them.
 - Keys stay in your environment or your tools' own config. The kit only checks that the variable exists.
 
 ## New project with agents
 
-1. Set the repo's egress class in `.agents/project.yaml`.
+1. Run `agent-route adopt --repo <path> --egress <class>` (or `init` for a new folder). It shows what it would write; add `--write` to apply. It adds:
+   - `.agents/rules/agent-kit.md`: kit-owned rules, the same in every repo. Never edit them there; change `scripts/kit/agent-kit-rules.tmpl` in the kit and run `adopt --write` again.
+   - `.agents/project.yaml`: repo-owned. Egress class and the check commands it found (Makefile, package.json, pyproject, Cargo, Go, `scripts/check.sh`). Review and edit it.
+   - one import line, `@.agents/rules/agent-kit.md`, in `AGENTS.md`, next to the repo's other rule imports. No `CLAUDE.md`: Claude Code reads `AGENTS.md` and its imports.
+   - `.agents/kit.lock`: the hash of the kit rules. `doctor` reports a local edit or a newer kit, and `adopt` never overwrites an edited file without `--force`.
+   Rerunning `adopt` on an up-to-date repo changes nothing.
 2. Each agent file in the repo's `.claude/agents/` names its `model:` (`haiku`, `sonnet`, `opus` or a full id); reviewers `opus`.
 3. Add every such agent to `agents` below, with the project's prefix (`myapp-code-reviewer`). `agent-route doctor` in that repo shows what is missing.
 4. GitHub labels for the tags: `agent-route labels --repo owner/name` prints the `gh` commands; add `--apply` to create them.
@@ -88,7 +93,7 @@ default_egress: private  # used when a repo's .agents/project.yaml sets no egres
 harnesses:               # where the agent runs. Env markers win over binaries; the last one is the no-shell fallback
   claude-code:
     detect: {env: [CLAUDECODE], bin: [claude]}
-    rules: CLAUDE.md
+    rules: AGENTS.md               # read natively with its @ imports since 2.1.277; a CLAUDE.md would replace it
     providers: [anthropic]
     signs_in: [anthropic]          # a Claude subscription counts as access, no API key needed
     launch: "claude --model {model} --effort {effort}"

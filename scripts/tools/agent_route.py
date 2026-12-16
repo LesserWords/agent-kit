@@ -14,10 +14,14 @@ in order of preference) and `harness:` (default tool). Per repo: .agents/project
   agent-route route --issue 42 [--repo owner/name]      # tags from the issue's GitHub labels
   agent-route escalate --from default/medium
   agent-route labels [--repo owner/name] [--apply]       # GitHub labels for the task tags; dry run by default
+  agent-route adopt [--repo .] [--egress open] [--write] # kit rules, .agents/project.yaml and lock; dry run by default
+  agent-route init  ...                                  # same as adopt, for a new repo
+  agent-route check --level essential|heavy|deep [--repo .]
 `agent-route` is the shim from scripts/install/install-agent-route.*; without it:
   uv run scripts/tools/agent_route.py <command>
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -41,6 +45,10 @@ LABEL_COLORS = {"type": "1d76db", "size": "5319e7", "complexity": "fbca04", "ris
 REQUIRED_BINS = {"git": "version control", "uv": "runs the router"}
 OPTIONAL_BINS = {"gh": "pull requests and CI", "node": "JS/TS repos", "docker": "compose stacks", "claude": "Claude Code CLI"}
 # A grant on a bare interpreter or launcher prefix-matches any command it can run.
+KIT_RULES = ROOT / "scripts" / "kit" / "agent-kit-rules.tmpl"
+RULES_PATH = ".agents/rules/agent-kit.md"
+IMPORT = "@" + RULES_PATH
+LEVELS = ("essential", "heavy", "deep")
 BROAD_COMMANDS = {"powershell", "pwsh", "cmd", "bash", "sh", "zsh", "npx", "bunx", "node", "python", "python3", "uv", "deno"}
 
 def load_registry(path=REGISTRY):
@@ -135,6 +143,136 @@ def escalate(reg, rung):
         sys.exit(f"{rung!r} is not on the ladder {ladder}")
     i = ladder.index(rung)
     return ladder[i + 1] if i + 1 < len(ladder) else None
+
+# --- project kit ----------------------------------------------------------
+
+def sha(text):
+    return hashlib.sha256(text.replace("\r\n", "\n").encode("utf-8")).hexdigest()[:16]
+
+def read(path):
+    with open(path, encoding="utf-8", newline="") as f:  # keep the file's own line endings
+        return f.read()
+
+def write(path, text):
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        f.write(text)
+
+def detect_checks(repo):
+    """Propose check commands from what the repo already has; the owner edits project.yaml afterwards."""
+    root = Path(repo)
+    make = set(re.findall(r"^([a-z][\w-]*):", read(root / "Makefile"), re.M)) if (root / "Makefile").is_file() else set()
+    pkg = json.loads(read(root / "package.json")).get("scripts", {}) if (root / "package.json").is_file() else {}
+    pm = next((m for f, m in (("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"), ("bun.lock", "bun"), ("bun.lockb", "bun"))
+               if (root / f).is_file()), "npm")
+    py = read(root / "pyproject.toml") if (root / "pyproject.toml").is_file() else ""
+    essential, heavy = [], []
+    for t in ("lint", "typecheck", "test"):
+        if t in make:
+            essential.append(f"make {t}")
+        elif t in pkg:
+            essential.append(f"{pm} run {t}")
+    if py and not make:
+        run = "uv run python -m" if (root / "uv.lock").is_file() else "python -m"  # uv script shims break on non-ASCII paths
+        essential += [f"{run} {cmd}" for tool, cmd in (("ruff", "ruff check ."), ("mypy", "mypy"), ("pytest", "pytest -q")) if tool in py]
+    if (root / "Cargo.toml").is_file():
+        essential += ["cargo clippy -- -D warnings", "cargo test"]
+    if (root / "go.mod").is_file():
+        essential += ["go vet ./...", "go test ./..."]
+    if (root / "scripts" / "check.sh").is_file():
+        heavy.append("sh scripts/check.sh")
+    elif "check" in make:
+        heavy.append("make check")
+    elif "check" in pkg:
+        heavy.append(f"{pm} run check")
+    return {"essential": essential, "heavy": heavy, "deep": []}
+
+def project_seed(egress, checks):
+    def block(level, why):
+        cmds = checks[level]
+        return f"  {level}:{' []' if not cmds else ''}   # {why}\n" + "".join(f"    - {json.dumps(c)}\n" for c in cmds)
+    return ("# Read by agent-route (agent-kit). Owned by this repo: edit freely; `agent-route adopt` never overwrites it.\n"
+            f"egress: {egress}   # open | private | personal: which model providers may see this repo's code\n"
+            "checks:\n"
+            + block("essential", "before each commit and in CI")
+            + block("heavy", "before each push, on this machine")
+            + block("deep", "on request or manual CI dispatch"))
+
+def adopt_plan(reg, repo, egress=None, force=False):
+    """(actions, problems): files to create or update. Nothing here writes."""
+    root, actions, problems = Path(repo), [], []
+    rules = read(KIT_RULES)
+    dst = root / RULES_PATH
+    lock_path = root / ".agents" / "kit.lock"
+    lock = json.loads(read(lock_path)) if lock_path.is_file() else {}
+    locked = lock.get("files", {}).get(RULES_PATH)
+    if not dst.is_file():
+        actions.append(("create", RULES_PATH, rules))
+    elif sha(read(dst)) != sha(rules):
+        if locked and sha(read(dst)) != locked and not force:
+            problems.append(f"{RULES_PATH} was edited in this repo; move the change into the kit, or rerun with --force to replace it")
+        else:
+            actions.append(("update", RULES_PATH, rules))
+    project = root / ".agents" / "project.yaml"
+    if not project.is_file():
+        egress = egress or reg["default_egress"]
+        if egress not in reg["egress"]:
+            sys.exit(f"--egress {egress!r} is not one of {list(reg['egress'])}")
+        actions.append(("create", ".agents/project.yaml", project_seed(egress, detect_checks(root))))
+    elif egress and repo_egress(reg, root)[0] != egress:
+        problems.append(f".agents/project.yaml already sets egress {repo_egress(reg, root)[0]}; edit it there")
+    agents = root / "AGENTS.md"
+    if not agents.is_file():
+        actions.append(("create", "AGENTS.md", f"# Agent instructions\n\nRules shared by every repo that uses the agent kit:\n\n{IMPORT}\n"))
+    else:
+        text = read(agents)
+        if IMPORT not in text:
+            nl = "\r\n" if "\r\n" in text else "\n"
+            lines = text.splitlines(keepends=True)
+            last = max((i for i, ln in enumerate(lines) if ln.startswith("@.agents/rules/")), default=None)
+            if last is not None:  # next to the repo's other rule imports
+                lines.insert(last + 1, IMPORT + nl)
+                new = "".join(lines)
+            else:
+                new = text.rstrip("\r\n") + nl + nl + "## Agent kit" + nl + nl + "Rules shared by every repo that uses the agent kit:" + nl + nl + IMPORT + nl
+            actions.append(("update", "AGENTS.md", new))
+    want = {"version": reg["version"], "files": {RULES_PATH: sha(rules)}}
+    if lock != want and not problems:
+        actions.append(("update" if lock else "create", ".agents/kit.lock", json.dumps(want, indent=2) + "\n"))
+    return actions, problems
+
+def kit_state(repo):
+    """Problems with this repo's kit files, for doctor."""
+    root = Path(repo)
+    if not (root / ".agents" / "kit.lock").is_file():
+        return ["not adopted: run `agent-route adopt` here"]
+    out, lock = [], json.loads(read(root / ".agents" / "kit.lock"))
+    dst = root / RULES_PATH
+    if not dst.is_file():
+        out.append(f"{RULES_PATH} missing")
+    elif sha(read(dst)) != lock["files"].get(RULES_PATH):
+        out.append(f"{RULES_PATH} edited in this repo")
+    elif lock["files"].get(RULES_PATH) != sha(read(KIT_RULES)):
+        out.append("kit rules changed: run `agent-route adopt --write`")
+    if not (root / ".agents" / "project.yaml").is_file():
+        out.append(".agents/project.yaml missing")
+    if IMPORT not in (read(root / "AGENTS.md") if (root / "AGENTS.md").is_file() else ""):
+        out.append(f"AGENTS.md does not import {RULES_PATH}")
+    return out
+
+def run_checks(repo, level):
+    cmds = (load_yaml(Path(repo, ".agents", "project.yaml")).get("checks") or {}).get(level) or []
+    if not cmds:
+        print(f"no {level} checks in .agents/project.yaml")
+        return 0
+    for cmd in cmds:
+        print(f"$ {cmd}", flush=True)
+        code = subprocess.run(cmd, shell=True, cwd=repo).returncode  # commands come from the repo's own committed file
+        if code:
+            print(f"FAILED ({code}): {cmd}")
+            return code
+    print(f"{len(cmds)} {level} check(s) passed")
+    return 0
 
 # --- doctor ---------------------------------------------------------------
 
@@ -285,6 +423,9 @@ def doctor(reg, repo="."):
     elif agy:
         say("warn", "claude allow", "add Bash(agy -p:*) to ~/.claude/settings.json permissions.allow")
 
+    kit = kit_state(repo)
+    level = "skip" if kit and kit[0].startswith("not adopted") else "warn" if kit else "ok"
+    say(level, "kit", "; ".join(kit) if kit else "rules, project.yaml and lock up to date")
     models = agent_models(repo)
     drift = agent_drift(reg, models)
     if models:
@@ -318,11 +459,39 @@ def main(argv=None):
     lb = sub.add_parser("labels")
     lb.add_argument("--repo", help="owner/name; default: the current folder's repo")
     lb.add_argument("--apply", action="store_true", help="create or update the labels with gh; default prints the commands")
+    for name in ("adopt", "init"):
+        ad = sub.add_parser(name)
+        ad.add_argument("--repo", default=".")
+        ad.add_argument("--egress", help="class for a new .agents/project.yaml; default: the registry default")
+        ad.add_argument("--write", action="store_true", help="apply; default prints what would change")
+        ad.add_argument("--force", action="store_true", help="replace a kit file edited in the repo")
+    ck = sub.add_parser("check")
+    ck.add_argument("--level", choices=LEVELS, required=True)
+    ck.add_argument("--repo", default=".")
     a = p.parse_args(argv)
     reg = load_registry()
 
     if a.cmd == "doctor":
         return doctor(reg, a.repo)
+    if a.cmd == "check":
+        return run_checks(a.repo, a.level)
+    if a.cmd in ("adopt", "init"):
+        if a.cmd == "init":
+            Path(a.repo).mkdir(parents=True, exist_ok=True)
+        actions, problems = adopt_plan(reg, a.repo, a.egress, a.force)
+        for msg in problems:
+            print(f"[stop] {msg}")
+        for verb, rel, text in actions:
+            print(f"[{verb}] {rel}")
+            if rel.endswith("project.yaml") and not a.write:
+                print("".join(f"    {ln}" for ln in text.splitlines(keepends=True)))
+            if a.write and not problems:
+                write(Path(a.repo, rel), text)
+        if not actions and not problems:
+            print("up to date")
+        elif not a.write:
+            print("dry run: rerun with --write to apply")
+        return 1 if problems else 0
     if a.cmd == "escalate":
         nxt = escalate(reg, a.rung)
         print(nxt or "top of the ladder: stop and ask the owner")

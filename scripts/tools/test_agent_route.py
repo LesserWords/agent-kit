@@ -157,6 +157,71 @@ def test_labels():
 def test_bad_tag_exits():
     exits(ar.route, REG, {"type": "nonsense"})
 
+def apply(repo, **kw):
+    actions, problems = ar.adopt_plan(REG, repo, **kw)
+    assert not problems, problems
+    for _, rel, text in actions:
+        ar.write(Path(repo, rel), text)
+    return [(verb, rel) for verb, rel, _ in actions]
+
+def test_adopt_empty_repo_then_rerun_is_a_no_op():
+    with tempfile.TemporaryDirectory() as tmp:
+        assert apply(tmp) == [("create", ".agents/rules/agent-kit.md"), ("create", ".agents/project.yaml"),
+                              ("create", "AGENTS.md"), ("create", ".agents/kit.lock")]
+        assert ar.repo_egress(REG, tmp) == ("private", True)
+        assert ar.kit_state(tmp) == []
+        assert ar.adopt_plan(REG, tmp) == ([], [])
+
+def test_adopt_existing_python_repo():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "pyproject.toml").write_text('[dependency-groups]\ndev = ["ruff", "mypy", "pytest"]\n', encoding="utf-8")
+        (root / "uv.lock").write_text("", encoding="utf-8")
+        (root / "scripts").mkdir()
+        (root / "scripts" / "check.sh").write_text("", encoding="utf-8")
+        ar.write(root / "AGENTS.md", "# Repo\r\n\r\n@.agents/rules/a.md\r\n@.agents/rules/b.md\r\n\r\n## Later\r\n")
+        apply(tmp, egress="open")
+        assert ar.read(root / "AGENTS.md") == "# Repo\r\n\r\n@.agents/rules/a.md\r\n@.agents/rules/b.md\r\n@.agents/rules/agent-kit.md\r\n\r\n## Later\r\n"
+        project = ar.load_yaml(root / ".agents" / "project.yaml")
+        assert project == {"egress": "open", "checks": {
+            "essential": ["uv run python -m ruff check .", "uv run python -m mypy", "uv run python -m pytest -q"],
+            "heavy": ["sh scripts/check.sh"], "deep": []}}
+
+def test_detect_node_with_makefile():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "Makefile").write_text("lint: ## x\n\truff\ntest:\n\tpytest\ncheck:\n\tsh x\n", encoding="utf-8")
+        (root / "package.json").write_text('{"scripts": {"typecheck": "tsc", "lint": "biome"}}', encoding="utf-8")
+        (root / "pnpm-lock.yaml").write_text("", encoding="utf-8")
+        assert ar.detect_checks(tmp) == {"essential": ["make lint", "pnpm run typecheck", "make test"], "heavy": ["make check"], "deep": []}
+
+def test_agents_md_without_imports_gets_a_section():
+    with tempfile.TemporaryDirectory() as tmp:
+        ar.write(Path(tmp, "AGENTS.md"), "# Repo\n\nRules.\n")
+        apply(tmp)
+        assert ar.read(Path(tmp, "AGENTS.md")).endswith("Rules.\n\n## Agent kit\n\nRules shared by every repo that uses the agent kit:\n\n@.agents/rules/agent-kit.md\n")
+
+def test_edited_kit_file_is_never_overwritten():
+    with tempfile.TemporaryDirectory() as tmp:
+        apply(tmp)
+        ar.write(Path(tmp, ".agents/rules/agent-kit.md"), "local change\n")
+        assert ar.kit_state(tmp) == [".agents/rules/agent-kit.md edited in this repo"]
+        actions, problems = ar.adopt_plan(REG, tmp)
+        assert actions == [] and "edited in this repo" in problems[0]
+        actions, problems = ar.adopt_plan(REG, tmp, force=True)
+        assert problems == [] and [a[1] for a in actions] == [".agents/rules/agent-kit.md"]
+
+def test_adopt_keeps_the_repos_egress():
+    with tempfile.TemporaryDirectory() as tmp:
+        apply(tmp, egress="open")
+        assert "already sets egress open" in ar.adopt_plan(REG, tmp, egress="private")[1][0]
+
+def test_run_checks():
+    with tempfile.TemporaryDirectory() as tmp:
+        ar.write(Path(tmp, ".agents/project.yaml"), 'checks:\n  essential: ["exit 0", "exit 3", "exit 0"]\n  heavy: []\n')
+        assert ar.run_checks(tmp, "essential") == 3
+        assert ar.run_checks(tmp, "heavy") == 0
+
 if __name__ == "__main__":
     tests = [v for k, v in dict(globals()).items() if k.startswith("test_")]
     for t in tests:
