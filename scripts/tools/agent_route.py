@@ -7,7 +7,8 @@
 Reads the ```yaml block under `## Registry` in the registry page: $AGENT_ROUTE_REGISTRY if set,
 else `90 System/Agent models.md` (a knowledge-base page), else `AGENT_MODELS.md` of this checkout.
 Per user: ~/.config/agent-kit/local.yaml (or $AGENT_KIT_LOCAL) with `providers:` (the ones you can use,
-in order of preference) and `harness:` (default tool). Per repo: .agents/project.yaml with `egress:`.
+in order of preference), `harness:` (default tool) and `accept:` (doctor warnings you decided to live with,
+by check name, e.g. "agy auto-exec": shown as [accepted], not counted). Per repo: .agents/project.yaml with `egress:`.
   agent-route doctor [--repo .]
   agent-route route --type feature --size M --complexity medium --risk low [--files 4] [--harness opencode]
                     [--egress private] [--json]
@@ -411,7 +412,11 @@ def label_specs(reg):
 def gh_repo_args(repo):
     return ["--repo", repo] if repo else []
 
+ACCEPTED = set()  # check names from local.yaml `accept:`; filled by doctor
+
 def say(level, name, detail):
+    if level == "warn" and name in ACCEPTED:
+        level, detail = "accepted", f"{detail} (risk accepted in local.yaml)"
     print(f"[{level}] {name}: {detail}")
 
 def doctor(reg, repo="."):
@@ -424,6 +429,8 @@ def doctor(reg, repo="."):
     for name, why in OPTIONAL_BINS.items():
         say("ok" if shutil.which(name) else "skip", name, why)
     local = load_yaml(LOCAL)
+    ACCEPTED.clear()
+    ACCEPTED.update(local.get("accept") or [])
     say("ok" if local else "skip", "local.yaml", str(LOCAL) if local else f"none at {LOCAL}; every provider in the registry is a candidate")
     say("ok", "harness", local.get("harness") or detect_harness(reg))
     for name, h in reg["harnesses"].items():

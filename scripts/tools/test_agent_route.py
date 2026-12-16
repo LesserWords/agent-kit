@@ -303,6 +303,22 @@ def test_log_roundtrip():
         ev = ar.read_events(path)
         assert len(ev) == 1 and ev[0]["kind"] == "route" and "repo" in ev[0] and "ts" in ev[0]
 
+def test_accepted_warning_is_not_a_warning():
+    import contextlib
+    import io
+    out = io.StringIO()
+    try:
+        ar.ACCEPTED.update({"agy auto-exec"})
+        with contextlib.redirect_stdout(out):
+            ar.say("warn", "agy auto-exec", "runs commands")
+            ar.say("warn", "agy grants", "remove: x")
+            ar.say("ok", "agy auto-exec", "fine")
+    finally:
+        ar.ACCEPTED.clear()
+    lines = out.getvalue().splitlines()
+    assert lines[0].startswith("[accepted] agy auto-exec: runs commands"), lines
+    assert lines[1] == "[warn] agy grants: remove: x" and lines[2] == "[ok] agy auto-exec: fine", lines
+
 if __name__ == "__main__":
     tests = [v for k, v in dict(globals()).items() if k.startswith("test_")]
     for t in tests:
