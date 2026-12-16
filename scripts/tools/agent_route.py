@@ -6,8 +6,11 @@
 
 Reads the ```yaml block under `## Registry` in the registry page: $AGENT_ROUTE_REGISTRY if set,
 else `90 System/Agent models.md` (a knowledge-base page), else `AGENT_MODELS.md` of this checkout.
+Per user: ~/.config/agent-kit/local.yaml (or $AGENT_KIT_LOCAL) with `providers:` (the ones you can use,
+in order of preference) and `harness:` (default tool). Per repo: .agents/project.yaml with `egress:`.
   agent-route doctor [--repo .]
-  agent-route route --type feature --size M --complexity medium --risk low [--files 4] [--env agy] [--json]
+  agent-route route --type feature --size M --complexity medium --risk low [--files 4] [--harness opencode]
+                    [--egress private] [--json]
   agent-route route --issue 42 [--repo owner/name]      # tags from the issue's GitHub labels
   agent-route escalate --from default/medium
   agent-route labels [--repo owner/name] [--apply]       # GitHub labels for the task tags; dry run by default
@@ -31,6 +34,7 @@ REGISTRY = Path(
     or next((p for p in (ROOT / "90 System" / "Agent models.md", ROOT / "AGENT_MODELS.md") if p.is_file()), ROOT / "AGENT_MODELS.md")
 )
 HOME = Path.home()
+LOCAL = Path(os.environ.get("AGENT_KIT_LOCAL") or HOME / ".config" / "agent-kit" / "local.yaml")
 DEFAULT_TAGS = {"type": "edit", "size": "M", "complexity": "medium", "risk": "low"}
 MODEL_TIER = {"haiku": "fast", "sonnet": "default", "opus": "heavy"}  # matched as substrings of an agent's model:
 LABEL_COLORS = {"type": "1d76db", "size": "5319e7", "complexity": "fbca04", "risk": "d93f0b"}  # status = issue state
@@ -46,13 +50,37 @@ def load_registry(path=REGISTRY):
         sys.exit(f"no ```yaml block under '## Registry' in {path}")
     return yaml.safe_load(m.group(1))
 
-def detect_env(reg, environ=os.environ, which=None):
+def load_yaml(path):
+    try:
+        return yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    except OSError:
+        return {}
+
+def detect_harness(reg, environ=os.environ, which=None):
+    """A harness's env marker beats any binary on PATH: several tools can be installed at once."""
     which = which or (lambda b: shutil.which(b) or find_bin(b))
-    for name, env in reg["environments"].items():
-        d = env.get("detect") or {}
-        if any(v in environ for v in d.get("env", [])) or any(which(b) for b in d.get("bin", [])):
-            return name
-    return list(reg["environments"])[-1]  # last one is the manual, no-shell fallback
+    hs = reg["harnesses"]
+    for key, found in (("env", lambda v: v in environ), ("bin", which)):
+        for name, h in hs.items():
+            if any(found(v) for v in (h.get("detect") or {}).get(key, [])):
+                return name
+    return list(hs)[-1]  # last one is the manual, no-shell fallback
+
+def repo_egress(reg, repo="."):
+    """(class, set_in_repo): from .agents/project.yaml, else the registry default."""
+    value = load_yaml(Path(repo, ".agents", "project.yaml")).get("egress")
+    if value and value not in reg["egress"]:
+        sys.exit(f"egress {value!r} in .agents/project.yaml is not one of {list(reg['egress'])}")
+    return (value, True) if value else (reg["default_egress"], False)
+
+def allowed(reg, provider, egress):
+    return reg["providers"][provider]["data_policy"] in reg["egress"][egress]
+
+def has_access(reg, provider, environ=os.environ, harness=None):
+    """No key_env, or the harness signs in to it (a subscription): access comes from the tool's own login."""
+    key = reg["providers"][provider].get("key_env")
+    signed = harness and provider in reg["harnesses"][harness].get("signs_in", [])
+    return not key or signed or key in environ
 
 def check_tags(reg, tags):
     for key, value in tags.items():
@@ -68,20 +96,38 @@ def route(reg, tags):
             return {"tier": rule["tier"], "effort": rule["effort"], "pin": bool(rule.get("pin")), "tags": tags}
     sys.exit("no routing rule matched; the registry needs a catch-all rule with when: {}")
 
-def model_for(reg, env, tier, effort):
-    e = reg["environments"][env]
-    efforts = e["efforts"]
-    if effort not in efforts:  # clamp to what this environment accepts
-        effort = efforts[-1] if _effort_rank(effort) > _effort_rank(efforts[-1]) else efforts[0]
-    return e["tiers"][tier].replace("{effort}", effort), effort
+def model_for(reg, provider, tier, effort):
+    prov, rank = reg["providers"][provider], reg["efforts"].index
+    efforts = prov["efforts"]
+    if effort not in efforts:  # clamp to what this provider accepts
+        effort = efforts[-1] if rank(effort) > rank(efforts[-1]) else efforts[0]
+    return prov["tiers"][tier].replace("{effort}", effort), effort
 
-def _effort_rank(effort):
-    return ["low", "medium", "high", "xhigh", "max"].index(effort)
+def pick(reg, harness, tier, effort, egress, prefer=(), environ=os.environ):
+    """First provider of the harness that the egress class allows, that this user can reach and that has the tier.
+    `prefer` (local.yaml providers) narrows and orders the harness's list."""
+    h = reg["harnesses"][harness]
+    order = [p for p in prefer if p in h["providers"]] if prefer else h["providers"]
+    why = []
+    for p in order:
+        if not allowed(reg, p, egress):
+            why.append(f"{p}: {reg['providers'][p]['data_policy']} data policy not allowed for {egress} code")
+        elif not has_access(reg, p, environ, harness):
+            why.append(f"{p}: {reg['providers'][p]['key_env']} is not set")
+        elif tier not in reg["providers"][p]["tiers"]:
+            why.append(f"{p}: no {tier} model")
+        else:
+            model, eff = model_for(reg, p, tier, effort)
+            cmd = h.get("launch")
+            launch = cmd.format(provider=p, model=model, effort=eff) if cmd else None
+            return {"provider": p, "model": model, "effort": eff, "launch": launch}
+    sys.exit(f"no provider for {tier}/{effort} on {harness} ({egress} code): " + "; ".join(why or [f"none of {h['providers']} in your local.yaml"]))
 
-def delegable(reg, tags, files):
+def delegable(reg, tags, files, egress):
     d = reg["delegation"]
     risks = reg["task_tags"]["risk"]
-    return tags["type"] in d["types"] and risks.index(tags["risk"]) <= risks.index(d["max_risk"]) and files >= d["min_files"]
+    return (tags["type"] in d["types"] and risks.index(tags["risk"]) <= risks.index(d["max_risk"])
+            and files >= d["min_files"] and allowed(reg, d["provider"], egress))
 
 def escalate(reg, rung):
     ladder = reg["ladder"]
@@ -105,6 +151,20 @@ def run(cmd, timeout=30):
         return p.returncode, (p.stdout or "") + (p.stderr or "")
     except (OSError, subprocess.TimeoutExpired) as e:
         return 1, str(e)
+
+def version_of(binary):
+    code, out = run([binary, "--version"])
+    m = re.search(r"\d+(?:\.\d+)+", out) if code == 0 else None
+    return m.group(0) if m else None
+
+def version_status(found, tested):
+    """ok | untested | newer | older | unreadable: a version the adapter was not checked against is never assumed to work."""
+    if not tested:
+        return "untested"
+    if not found:
+        return "unreadable"
+    f, t = (tuple(int(x) for x in v.split(".")) for v in (found, tested))
+    return "ok" if f == t else "newer" if f > t else "older"
 
 def risky_grants(allow):
     out = []
@@ -163,7 +223,28 @@ def doctor(reg, repo="."):
         say("ok" if ok else "MISS", name, why)
     for name, why in OPTIONAL_BINS.items():
         say("ok" if shutil.which(name) else "skip", name, why)
-    say("ok", "environment", detect_env(reg))
+    local = load_yaml(LOCAL)
+    say("ok" if local else "skip", "local.yaml", str(LOCAL) if local else f"none at {LOCAL}; every provider in the registry is a candidate")
+    say("ok", "harness", local.get("harness") or detect_harness(reg))
+    for name, h in reg["harnesses"].items():
+        binary = next((b for b in (shutil.which(x) or find_bin(x) for x in (h.get("detect") or {}).get("bin", [])) if b), None)
+        if not binary:
+            continue
+        found = version_of(binary)
+        st = version_status(found, h.get("tested"))
+        detail = f"{found or '?'}" + ("" if st == "ok" else f" ({st}; adapter checked on {h.get('tested') or 'no version'}: verify its flags with --help)")
+        say("ok" if st == "ok" else "warn", f"harness {name}", detail)
+    for name, prov in reg["providers"].items():
+        if local.get("providers") and name not in local["providers"]:
+            continue
+        reach = has_access(reg, name)
+        signed = [h for h, v in reg["harnesses"].items() if name in v.get("signs_in", [])]
+        say("ok" if reach else "skip", f"provider {name}", f"{prov['data_policy']}" + ("" if reach else
+            f"; {prov['key_env']} not set" + (f" (reachable through {', '.join(signed)} sign-in)" if signed else "")))
+        if reach and prov.get("requires"):
+            say("note", f"provider {name}", f"requires {prov['requires']} (not checkable from here)")
+    egress, explicit = repo_egress(reg, repo)
+    say("ok" if explicit else "warn", "egress", egress if explicit else f"{egress} (default; set egress: in .agents/project.yaml)")
 
     d = reg["delegation"]
     agy = shutil.which("agy") or find_bin("agy")
@@ -211,7 +292,10 @@ def doctor(reg, repo="."):
     else:
         say("skip", "agents", f"no .claude/agents with a model: in {Path(repo).resolve()}")
 
-    print(f"DELEGATE: {delegate}" if delegate else "DELEGATE: none; use a fast-tier Claude subagent for read-only work")
+    if delegate and not allowed(reg, d["provider"], egress):
+        say("skip", "delegation", f"{d['provider']} is not allowed for {egress} code")
+        delegate = None
+    print(f"DELEGATE: {delegate}" if delegate else "DELEGATE: none; use a fast-tier subagent for read-only work")
     return 1 if missing else 0
 
 def main(argv=None):
@@ -226,7 +310,8 @@ def main(argv=None):
     r.add_argument("--issue", type=int, help="take tags from this GitHub issue's labels; flags still win")
     r.add_argument("--repo", help="owner/name for --issue; default: the current folder's repo")
     r.add_argument("--files", type=int, default=0, help="files the task reads; decides delegation")
-    r.add_argument("--env", help="environment name; default: detected")
+    r.add_argument("--harness", help="tool the agent runs in; default: local.yaml, else detected")
+    r.add_argument("--egress", help="data class of the code; default: .agents/project.yaml, else the registry default")
     r.add_argument("--json", action="store_true")
     e = sub.add_parser("escalate")
     e.add_argument("--from", dest="rung", required=True, help="tier/effort, e.g. default/medium")
@@ -260,19 +345,25 @@ def main(argv=None):
         tags = tags_from_labels(reg, out.splitlines())
     tags.update({k: getattr(a, k) for k in (*DEFAULT_TAGS, "status") if getattr(a, k)})
     res = route(reg, tags)
-    env = a.env or detect_env(reg)
-    if env not in reg["environments"]:
-        sys.exit(f"--env {env!r} is not one of {list(reg['environments'])}")
-    model, effort = model_for(reg, env, res["tier"], res["effort"])
-    res.update(env=env, model=model, effort=effort, next=escalate(reg, f"{res['tier']}/{res['effort']}"),
-               delegate=delegable(reg, res["tags"], a.files))
+    local = load_yaml(LOCAL)
+    harness = a.harness or local.get("harness") or detect_harness(reg)
+    if harness not in reg["harnesses"]:
+        sys.exit(f"harness {harness!r} is not one of {list(reg['harnesses'])}")
+    egress = a.egress or repo_egress(reg)[0]
+    if egress not in reg["egress"]:
+        sys.exit(f"--egress {egress!r} is not one of {list(reg['egress'])}")
+    res.update(harness=harness, egress=egress, **pick(reg, harness, res["tier"], res["effort"], egress, local.get("providers") or ()),
+               next=escalate(reg, f"{res['tier']}/{res['effort']}"), delegate=delegable(reg, res["tags"], a.files, egress))
     if a.json:
         print(json.dumps(res))
     else:
-        print(f"{res['tier']}/{effort} → {model} ({env}){' · pinned' if res['pin'] else ''}")
+        print(f"{res['tier']}/{res['effort']} → {res['model']} via {res['provider']} on {harness} ({egress}){' · pinned' if res['pin'] else ''}")
+        if res["launch"]:
+            print(f"launch: {res['launch']}")
         print(f"escalate to: {res['next'] or 'owner'}")
         if res["delegate"]:
-            print(f"may delegate read-only to {reg['delegation']['env']} ({reg['delegation']['model']})")
+            d = reg["delegation"]
+            print(f"may delegate read-only to {d['harness']} ({d['model']})")
     return 0
 
 if __name__ == "__main__":

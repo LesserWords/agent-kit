@@ -4,57 +4,129 @@ description: Single source for which model and effort an agent task gets, per en
 ---
 # Agent models
 
-> Which model and effort a task gets, in any environment and any repo. Agents read this page directly or through a knowledge base that indexes it; where `agent-route` is on PATH, it reads the same YAML block below and answers for them.
+> Which model, provider and effort a task gets, in any agent tool and any repo, and where a repo's code may go. Agents read this page directly or through a knowledge base that indexes it; where `agent-route` is on PATH, it reads the same YAML block below and answers for them.
+
+## Terms
+
+- **Tier** (`fast`, `default`, `heavy`) and **effort** (`low` … `max`): how much model a task gets. The `ladder` orders them.
+- **Provider:** who serves the model (`anthropic`, `openrouter`, `antigravity`, `local`). It maps each tier to a model id, names the API key's env variable (never its value) and has a **data policy**: `local`, `contract`, `zdr` (zero data retention) or `retains`.
+- **Harness:** the tool the agent runs in (Claude Code, agy, opencode, Codex, Pi, a chat app). It lists the providers it can use, the ones its own sign-in covers (`signs_in`), how to launch it with a model and effort, and the version its adapter was checked on (`tested`).
+- **Egress class** of a repo (`open`, `private`, `personal`): which data policies its code may reach. Set it in the repo's `.agents/project.yaml` (`egress: open`); without it the repo is `private`.
 
 ## How an agent uses it
 
 `agent-route` is the router `scripts/tools/agent_route.py`, put on PATH by `scripts/install/install-agent-route.ps1` (Windows) or `.sh` (Linux, macOS). It works from any repo on that machine.
 
-1. **Check the machine** once per session: `agent-route doctor` lists the tools, the environment, `agy` sign-in and quota, risky grants, and drift between the current repo's `.claude/agents/*.md` models and `agents` below (`--repo <path>` for another repo).
+1. **Check the machine** once per session: `agent-route doctor` lists the tools, each installed harness against its `tested` version, the providers you can reach, the repo's egress class, `agy` sign-in and quota, risky grants, and drift between the repo's `.claude/agents/*.md` models and `agents` below (`--repo <path>` for another repo).
 2. **Tag the task** with the fields in `task_tags` (type, size, complexity, risk, status). On GitHub the tags are labels `type:…`, `size:…`, `complexity:…`, `risk:…`; status is the issue state. Missing tags default to `edit`, `M`, `medium`, `low`.
-3. **Route it:** `agent-route route --type feature --size M --complexity medium --risk low [--files 6]`, or `agent-route route --issue 42` to read the labels (flags still win). It prints the tier, effort, model for this environment, the next rung, and whether read-only work may go to `agy`. `--json` for scripts. Without a shell (claude.ai web or mobile), apply `routing` below by hand: first rule that matches wins.
+3. **Route it:** `agent-route route --type feature --size M --complexity medium --risk low [--files 6]`, or `--issue 42` to read the labels (flags still win). It picks the first provider of the harness that the egress class allows, that you can reach and that has the tier, and prints the model, the launch command, the next rung and whether read-only work may be delegated. `--harness` and `--egress` override; `--json` for scripts. Without a shell, apply `routing` and `egress` below by hand.
 4. **Escalate** when a trigger in `escalation.triggers` fires: `agent-route escalate --from default/medium` gives the next rung. Past the last rung, stop and ask the owner.
 
-Rules that never change with the route: review agents run on `heavy` set explicitly; tests, `check.py` and reviews always run on Claude; `agy` is read-only and code repos only (it sends file contents to Google).
+Rules that never change with the route: review agents run on `heavy` set explicitly; the project's checks and reviews run whatever model wrote the code; a delegate is read-only and only for code its egress class allows.
+
+## Per user and per repo
+
+- `~/.config/agent-kit/local.yaml` (or `$AGENT_KIT_LOCAL`), optional:
+  ```
+  providers: [anthropic, openrouter, local]   # the ones you can use, in order of preference
+  harness: opencode                           # default tool when none is detected
+  ```
+- `.agents/project.yaml` in a repo: `egress: open | private | personal`.
+- Keys stay in your environment or your tools' own config. The kit only checks that the variable exists.
 
 ## New project with agents
 
-1. Each agent file in the repo's `.claude/agents/` names its `model:` (`haiku`, `sonnet`, `opus` or a full id); reviewers `opus`.
-2. Add every such agent to `agents` below, with the project's prefix (`myapp-code-reviewer`). `agent-route doctor` in that repo shows what is missing.
-3. GitHub labels for the tags: `agent-route labels --repo owner/name` prints the `gh` commands; add `--apply` to create them.
-4. Point each agent's global instructions at this page once (`~/.claude/CLAUDE.md`, `~/.gemini/GEMINI.md`, `~/.codex/AGENTS.md`, Cursor rules); nothing to copy into each repo.
-5. Code repos may use `agy` for read-only work; repos with private or entity data follow their own `AGENTS.md` on external tools.
+1. Set the repo's egress class in `.agents/project.yaml`.
+2. Each agent file in the repo's `.claude/agents/` names its `model:` (`haiku`, `sonnet`, `opus` or a full id); reviewers `opus`.
+3. Add every such agent to `agents` below, with the project's prefix (`myapp-code-reviewer`). `agent-route doctor` in that repo shows what is missing.
+4. GitHub labels for the tags: `agent-route labels --repo owner/name` prints the `gh` commands; add `--apply` to create them.
+5. Point each tool's global instructions at this page once (`~/.claude/CLAUDE.md`, `~/.gemini/GEMINI.md`, `~/.codex/AGENTS.md`, Cursor rules); nothing to copy into each repo.
 
-## Plug in another model or environment
+## Plug in a model, provider or tool
 
-- **Model in an existing environment:** change the tier's entry under `environments.<env>.tiers`.
-- **New environment** (Cursor, another CLI): add it under `environments` with `detect` (an env var or a binary on PATH), its `tiers` and the `efforts` it accepts. `{effort}` in a model id is filled in with the routed effort.
+- **Different model for a tier:** change `providers.<name>.tiers`. `{effort}` in a model id is filled in with the routed effort.
+- **New provider:** add it under `providers` with `key_env`, `data_policy`, `efforts` and `tiers`, then list it in the harnesses that can use it. Pick the data policy from the provider's terms; when unsure, `retains`.
+- **New tool:** add it under `harnesses` with `detect` (an env var it sets, or a binary), `rules`, `providers`, `signs_in`, `launch` (`{provider}`, `{model}`, `{effort}`) and `tested: null`. Check its flags with `--help`, then set `tested` to that version. `doctor` warns on an untested or newer version.
 - **New task type:** add it to `task_tags.type` and, if it needs its own route, a rule in `routing`.
 
-After any edit to this block run the tests: `uv run scripts/tools/test_agent_route.py`. They fail when an agent of this checkout is missing from `agents`.
+After any edit to this block run the tests: `uv run scripts/tools/test_agent_route.py`. They fail when the registry is inconsistent or an agent of this checkout is missing from `agents`.
 
 ## Registry
 
 ```yaml
-version: 1
+version: 2
+efforts: [low, medium, high, xhigh, max]   # lowest first
 ladder: [fast/low, fast/medium, default/medium, default/high, heavy/medium, heavy/high, heavy/xhigh]
 
-environments:            # first detected one wins for `route`; order matters
-  claude-code:
-    detect: {env: [CLAUDECODE], bin: [claude]}
+providers:               # who serves the model; key_env names a variable, the kit never reads its value
+  anthropic:
+    key_env: ANTHROPIC_API_KEY
+    data_policy: contract
     efforts: [low, medium, high, xhigh, max]
     tiers: {fast: claude-haiku-5-5, default: claude-sonnet-5-5, heavy: claude-opus-5-5}
-  agy:                   # Antigravity CLI and IDE; Google quota, separate from the Claude plan
-    detect: {bin: [agy]}
+  openrouter:
+    key_env: OPENROUTER_API_KEY
+    data_policy: zdr
+    requires: "OpenRouter privacy settings: Zero Data Retention endpoints only, no prompt training"
+    efforts: [low, medium, high]
+    tiers: {fast: anthropic/claude-haiku-5.5, default: anthropic/claude-sonnet-5.5, heavy: anthropic/claude-opus-5.5}
+  antigravity:           # Google quota through the agy sign-in
+    data_policy: retains           # consumer terms: treat as kept; open repos only
     efforts: [low, medium, high]
     tiers: {fast: gemini-4-neon-low, default: "claude-sonnet-5-5-{effort}", heavy: "claude-opus-5-5-{effort}"}
+  local:                 # Ollama on this machine
+    data_policy: local
+    efforts: [low, medium]
+    tiers: {fast: "qwen3.5:latest"}
+
+egress:                  # a project's class -> data policies its code may reach
+  open: [local, contract, zdr, retains]
+  private: [local, contract, zdr]
+  personal: [local, contract]
+default_egress: private  # used when a repo's .agents/project.yaml sets no egress
+
+harnesses:               # where the agent runs. Env markers win over binaries; the last one is the no-shell fallback
+  claude-code:
+    detect: {env: [CLAUDECODE], bin: [claude]}
+    rules: CLAUDE.md
+    providers: [anthropic]
+    signs_in: [anthropic]          # a Claude subscription counts as access, no API key needed
+    launch: "claude --model {model} --effort {effort}"
+    tested: "2.1.319"
+  agy:                   # Antigravity CLI and IDE
+    detect: {bin: [agy]}
+    rules: GEMINI.md
+    providers: [antigravity]
+    launch: "agy --model {model}"
+    tested: "1.5.32"
+  opencode:
+    detect: {bin: [opencode]}
+    rules: AGENTS.md
+    providers: [openrouter, anthropic, local]
+    launch: "opencode run -m {provider}/{model} --variant {effort}"
+    tested: "1.2.15"
+  codex:
+    detect: {bin: [codex]}
+    rules: AGENTS.md
+    providers: [openrouter]        # needs a model_providers.openrouter block in ~/.codex/config.toml
+    launch: "codex -c model_provider={provider} -m {model} -c model_reasoning_effort={effort}"
+    tested: null                   # untested: check `codex --help` before relying on it
+  pi:
+    detect: {bin: [pi]}
+    rules: AGENTS.md
+    providers: [openrouter, anthropic, local]
+    launch: "pi --provider {provider} --model {model} --thinking {effort}"
+    tested: null
   claude-ai:             # web, desktop chat, mobile: no shell, pick the model by hand
     detect: {}
-    efforts: [low, medium, high]
-    tiers: {fast: claude-haiku-5-5, default: claude-sonnet-5-5, heavy: claude-opus-5-5}
+    rules: null
+    providers: [anthropic]
+    signs_in: [anthropic]
+    launch: null
 
-delegation:              # read-only work that may leave Claude for agy
-  env: agy
+delegation:              # read-only work that may leave the session for a cheaper harness
+  harness: agy
+  provider: antigravity
   model: gemini-4-neon-low
   types: [lookup, research, docs]
   max_risk: low
