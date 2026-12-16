@@ -212,6 +212,20 @@ def test_edited_kit_file_is_never_overwritten():
         actions, problems = ar.adopt_plan(REG, tmp, force=True)
         assert problems == [] and [a[1] for a in actions] == [".agents/rules/agent-kit.md"]
 
+def test_adopt_gate_adds_gate_and_ci_seed_and_tracks_drift():
+    with tempfile.TemporaryDirectory() as tmp:
+        apply(tmp)
+        lock_before = ar.read(Path(tmp, ".agents/kit.lock"))
+        assert ar.adopt_plan(REG, tmp) == ([], []), "a repo without the gate is not asked to add it"
+        assert apply(tmp, gate=True) == [("create", ".agents/gate.py"), ("create", ".github/workflows/agent-kit.yml"),
+                                         ("update", ".agents/kit.lock")]
+        assert ".agents/gate.py" in ar.read(Path(tmp, ".agents/kit.lock")) and lock_before != ar.read(Path(tmp, ".agents/kit.lock"))
+        assert ar.kit_state(tmp) == [] and ar.adopt_plan(REG, tmp) == ([], []), "the gate stays managed without --gate"
+        ar.write(Path(tmp, ".github/workflows/agent-kit.yml"), "edited\n")
+        assert ar.adopt_plan(REG, tmp, gate=True) == ([], []), "the CI workflow is the repo's after the seed"
+        ar.write(Path(tmp, ".agents/gate.py"), "edited\n")
+        assert ar.kit_state(tmp) == [".agents/gate.py edited in this repo"]
+
 def test_adopt_keeps_the_repos_egress():
     with tempfile.TemporaryDirectory() as tmp:
         apply(tmp, egress="open")

@@ -1,0 +1,71 @@
+# Seeded by `agent-route adopt --gate`. Owned by this repo: edit freely; adopt never overwrites it.
+# Two-place checks (agent kit): the pre-push hook runs the heavy areas on the developer's machine and
+# posts a receipt (commit status agent-kit/gate). Here, every ready PR runs the essential checks, and
+# each touched area the receipt does not cover. release/* PRs run every touched area. Deep checks run
+# only by manual dispatch. Settings: .agents/project.yaml. Pin actions to a SHA if your policy asks.
+name: agent-kit gate
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+concurrency:
+  group: agent-kit-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  statuses: read
+
+jobs:
+  plan:
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      areas: ${{ steps.plan.outputs.areas }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: python3 -c 'import yaml' 2>/dev/null || pip install --user --break-system-packages pyyaml
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: python3 .agents/gate.py plan
+
+  essential:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -c 'import yaml' 2>/dev/null || pip install --user --break-system-packages pyyaml
+      - run: python3 .agents/gate.py ci essential
+
+  area:
+    needs: plan
+    if: needs.plan.outputs.areas != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        area: ${{ fromJSON(needs.plan.outputs.areas) }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -c 'import yaml' 2>/dev/null || pip install --user --break-system-packages pyyaml
+      - run: python3 .agents/gate.py ci "${{ matrix.area }}"
+
+  deep:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -c 'import yaml' 2>/dev/null || pip install --user --break-system-packages pyyaml
+      - run: python3 .agents/gate.py ci deep

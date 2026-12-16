@@ -14,7 +14,7 @@ in order of preference) and `harness:` (default tool). Per repo: .agents/project
   agent-route route --issue 42 [--repo owner/name]      # tags from the issue's GitHub labels
   agent-route escalate --from default/medium
   agent-route labels [--repo owner/name] [--apply]       # GitHub labels for the task tags; dry run by default
-  agent-route adopt [--repo .] [--egress open] [--write] # kit rules, .agents/project.yaml and lock; dry run by default
+  agent-route adopt [--repo .] [--egress open] [--gate] [--write]  # kit rules, project.yaml, lock (+ local gate, CI seed); dry run by default
   agent-route init  ...                                  # same as adopt, for a new repo
   agent-route check --level essential|heavy|deep [--repo .]
   agent-route stats [--days 30] [--json]                 # how routing went: escalation rate, catch-all share, tiers
@@ -53,6 +53,10 @@ OPTIONAL_BINS = {"gh": "pull requests and CI", "node": "JS/TS repos", "docker": 
 KIT_RULES = ROOT / "scripts" / "kit" / "agent-kit-rules.tmpl"
 RULES_PATH = ".agents/rules/agent-kit.md"
 IMPORT = "@" + RULES_PATH
+GATE_PATH = ".agents/gate.py"
+KIT_FILES = {RULES_PATH: KIT_RULES, GATE_PATH: ROOT / "scripts" / "kit" / "gate.py"}  # kit-owned, locked by sha
+CI_PATH = ".github/workflows/agent-kit.yml"  # seeded once by adopt --gate, then the repo's own
+KIT_CI = ROOT / "scripts" / "kit" / "agent-kit-ci.yml.tmpl"
 LEVELS = ("essential", "heavy", "deep")
 BROAD_COMMANDS = {"powershell", "pwsh", "cmd", "bash", "sh", "zsh", "npx", "bunx", "node", "python", "python3", "uv", "deno"}
 
@@ -252,21 +256,24 @@ def project_seed(egress, checks):
             + block("heavy", "before each push, on this machine")
             + block("deep", "on request or manual CI dispatch"))
 
-def adopt_plan(reg, repo, egress=None, force=False):
-    """(actions, problems): files to create or update. Nothing here writes."""
+def adopt_plan(reg, repo, egress=None, force=False, gate=False):
+    """(actions, problems): files to create or update. Nothing here writes.
+    `gate` adds the local gate (.agents/gate.py, kit-owned) and seeds the CI workflow (repo-owned)."""
     root, actions, problems = Path(repo), [], []
-    rules = read(KIT_RULES)
-    dst = root / RULES_PATH
     lock_path = root / ".agents" / "kit.lock"
     lock = json.loads(read(lock_path)) if lock_path.is_file() else {}
-    locked = lock.get("files", {}).get(RULES_PATH)
-    if not dst.is_file():
-        actions.append(("create", RULES_PATH, rules))
-    elif sha(read(dst)) != sha(rules):
-        if locked and sha(read(dst)) != locked and not force:
-            problems.append(f"{RULES_PATH} was edited in this repo; move the change into the kit, or rerun with --force to replace it")
-        else:
-            actions.append(("update", RULES_PATH, rules))
+    managed = [RULES_PATH] + ([GATE_PATH] if gate or GATE_PATH in lock.get("files", {}) else [])
+    for rel in managed:
+        text, dst, locked = read(KIT_FILES[rel]), root / rel, lock.get("files", {}).get(rel)
+        if not dst.is_file():
+            actions.append(("create", rel, text))
+        elif sha(read(dst)) != sha(text):
+            if locked and sha(read(dst)) != locked and not force:
+                problems.append(f"{rel} was edited in this repo; move the change into the kit, or rerun with --force to replace it")
+            else:
+                actions.append(("update", rel, text))
+    if gate and not (root / CI_PATH).is_file():
+        actions.append(("create", CI_PATH, read(KIT_CI)))
     project = root / ".agents" / "project.yaml"
     if not project.is_file():
         egress = egress or reg["default_egress"]
@@ -290,7 +297,7 @@ def adopt_plan(reg, repo, egress=None, force=False):
             else:
                 new = text.rstrip("\r\n") + nl + nl + "## Agent kit" + nl + nl + "Rules shared by every repo that uses the agent kit:" + nl + nl + IMPORT + nl
             actions.append(("update", "AGENTS.md", new))
-    want = {"version": reg["version"], "files": {RULES_PATH: sha(rules)}}
+    want = {"version": reg["version"], "files": {rel: sha(read(KIT_FILES[rel])) for rel in managed}}
     if lock != want and not problems:
         actions.append(("update" if lock else "create", ".agents/kit.lock", json.dumps(want, indent=2) + "\n"))
     return actions, problems
@@ -301,13 +308,14 @@ def kit_state(repo):
     if not (root / ".agents" / "kit.lock").is_file():
         return ["not adopted: run `agent-route adopt` here"]
     out, lock = [], json.loads(read(root / ".agents" / "kit.lock"))
-    dst = root / RULES_PATH
-    if not dst.is_file():
-        out.append(f"{RULES_PATH} missing")
-    elif sha(read(dst)) != lock["files"].get(RULES_PATH):
-        out.append(f"{RULES_PATH} edited in this repo")
-    elif lock["files"].get(RULES_PATH) != sha(read(KIT_RULES)):
-        out.append("kit rules changed: run `agent-route adopt --write`")
+    for rel in [RULES_PATH, *(r for r in lock["files"] if r != RULES_PATH and r in KIT_FILES)]:
+        dst = root / rel
+        if not dst.is_file():
+            out.append(f"{rel} missing")
+        elif sha(read(dst)) != lock["files"].get(rel):
+            out.append(f"{rel} edited in this repo")
+        elif lock["files"].get(rel) != sha(read(KIT_FILES[rel])):
+            out.append(f"kit {'rules' if rel == RULES_PATH else 'gate'} changed: run `agent-route adopt --write`")
     if not (root / ".agents" / "project.yaml").is_file():
         out.append(".agents/project.yaml missing")
     if IMPORT not in (read(root / "AGENTS.md") if (root / "AGENTS.md").is_file() else ""):
@@ -519,6 +527,7 @@ def main(argv=None):
         ad.add_argument("--egress", help="class for a new .agents/project.yaml; default: the registry default")
         ad.add_argument("--write", action="store_true", help="apply; default prints what would change")
         ad.add_argument("--force", action="store_true", help="replace a kit file edited in the repo")
+        ad.add_argument("--gate", action="store_true", help="add the local gate (.agents/gate.py) and seed the CI workflow")
     stp = sub.add_parser("stats")
     stp.add_argument("--days", type=int, default=30)
     stp.add_argument("--json", action="store_true")
@@ -535,7 +544,7 @@ def main(argv=None):
     if a.cmd in ("adopt", "init"):
         if a.cmd == "init":
             Path(a.repo).mkdir(parents=True, exist_ok=True)
-        actions, problems = adopt_plan(reg, a.repo, a.egress, a.force)
+        actions, problems = adopt_plan(reg, a.repo, a.egress, a.force, a.gate)
         for msg in problems:
             print(f"[stop] {msg}")
         for verb, rel, text in actions:
@@ -544,6 +553,8 @@ def main(argv=None):
                 print("".join(f"    {ln}" for ln in text.splitlines(keepends=True)))
             if a.write and not problems:
                 write(Path(a.repo, rel), text)
+        if a.write and not problems and any(rel == GATE_PATH for _, rel, _ in actions):
+            print("next: commit, then `python .agents/gate.py install-hook` on each machine (or `uv run .agents/gate.py install-hook`)")
         if not actions and not problems:
             print("up to date")
         elif not a.write:

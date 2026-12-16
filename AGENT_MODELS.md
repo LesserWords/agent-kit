@@ -43,6 +43,11 @@ Rules that never change with the route: review agents run on `heavy` set explici
    - one import line, `@.agents/rules/agent-kit.md`, in `AGENTS.md`, next to the repo's other rule imports. No `CLAUDE.md`: Claude Code reads `AGENTS.md` and its imports.
    - `.agents/kit.lock`: the hash of the kit rules. `doctor` reports a local edit or a newer kit, and `adopt` never overwrites an edited file without `--force`.
    Rerunning `adopt` on an up-to-date repo changes nothing.
+   With `--gate` (for a repo without its own local gate), it also adds:
+   - `.agents/gate.py`: kit-owned and locked like the rules. `run` does the essential checks, then each **area** this branch touches (`checks.heavy` is the area `heavy`, touched by every change; `areas:` in `project.yaml` splits work by path, and a review command is an area too). A clean, passing run writes a receipt for that commit; a rerun skips what already passed.
+   - the pre-push hook, once per clone: `python .agents/gate.py install-hook` (it never replaces an existing hook; it says what to add).
+   - `.github/workflows/agent-kit.yml`, seeded once and then the repo's own: every ready PR runs `essential`, then each touched area the receipt (commit status `agent-kit/gate`) does not cover; `release/*` PRs run every touched area; `deep` runs by manual dispatch. Tools CI needs go in `ci.setup`.
+   The receipt is as trustworthy as a push: it catches a forgotten or failed gate, not a deliberate bypass.
 2. Each agent file in the repo's `.claude/agents/` names its `model:` (`haiku`, `sonnet`, `opus` or a full id); reviewers `opus`.
 3. Add every such agent to `agents` below, with the project's prefix (`myapp-code-reviewer`). `agent-route doctor` in that repo shows what is missing.
 4. GitHub labels for the tags: `agent-route labels --repo owner/name` prints the `gh` commands; add `--apply` to create them.
