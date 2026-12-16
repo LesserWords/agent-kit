@@ -27,42 +27,30 @@ Rules that never change with the route: review agents run on `heavy` set explici
 
 ## Per user and per repo
 
-- `~/.config/agent-kit/local.yaml` (or `$AGENT_KIT_LOCAL`), optional:
-  ```
-  providers: [anthropic, openrouter, local]   # the ones you can use, in order of preference
-  harness: opencode                           # default tool when none is detected
-  ```
-- `.agents/project.yaml` in a repo: `egress: open | private | personal`, and `checks` with three levels: `essential` (before each commit and in CI), `heavy` (before each push) and `deep` (on request). `agent-route check --level <level>` runs them.
+- `~/.config/agent-kit/local.yaml` (or `$AGENT_KIT_LOCAL`), optional: `providers:` (the ones you can use, in order of preference) and `harness:` (default tool when none is detected). `agent-route onboard --write` creates it.
+- `.agents/project.yaml` in a repo: `egress`, `base`, `checks` (`essential`, `heavy`, `deep`), `areas` and `ci.setup`. Reference: [Project kit](docs/project-kit.md).
 - Keys stay in your environment or your tools' own config. The kit only checks that the variable exists.
-- **New machine or new collaborator:** in a clone of the kit, `uv run scripts/tools/agent_route.py onboard` shows what it would set up and runs `doctor`; `--write` creates `local.yaml` (detected tool, reachable providers) and adds a short pointer to the global rules of each agent tool set up there (`~/.claude/CLAUDE.md`, `~/.gemini/GEMINI.md`, `~/.codex/AGENTS.md`). It names the PATH installer and, when gbrain is installed, the command to index the kit in their own brain. Each collaborator keeps their own gbrain; the kit holds only what is shared. Ready means `doctor` shows no `[MISS]`.
-- **Working with others on a GitHub repo:** `agent-route protect --repo .` shows a `.github/CODEOWNERS` seed and the base branch's protection (PRs only, one code-owner approval, stale approvals dismissed, no force pushes or deletions, the gate's `essential` job required when the repo has it; admins not enforced, so a sole maintainer can still merge with `--admin`). `--apply` writes CODEOWNERS and sets it. Private repos on GitHub Free have no branch protection.
+
+## Kit pages
+
+- [Harnesses](docs/harnesses.md): detection, rules files, sign-ins, launch, versions, adding a tool, delegation.
+- [Providers](docs/providers.md): data policies, egress classes, which provider a task gets, adding a provider or model.
+- [Project kit](docs/project-kit.md): `adopt` and `init`, kit-owned and repo-owned files, `project.yaml`, agents and labels, `onboard` for a new machine or collaborator.
+- [Quality gates](docs/quality-gates.md): essential, heavy and deep checks; areas, receipt, pre-push hook, CI workflow, branch protection (`protect`).
+- [Review policy](docs/review-policy.md): who reviews on which model, when, what a review checks, findings, what is never relaxed.
 
 ## New project with agents
 
-1. Run `agent-route adopt --repo <path> --egress <class>` (or `init` for a new folder). It shows what it would write; add `--write` to apply. It adds:
-   - `.agents/rules/agent-kit.md`: kit-owned rules, the same in every repo. Never edit them there; change `scripts/kit/agent-kit-rules.tmpl` in the kit and run `adopt --write` again.
-   - `.agents/project.yaml`: repo-owned. Egress class and the check commands it found (Makefile, package.json, pyproject, Cargo, Go, `scripts/check.sh`). Review and edit it.
-   - one import line, `@.agents/rules/agent-kit.md`, in `AGENTS.md`, next to the repo's other rule imports. No `CLAUDE.md`: Claude Code reads `AGENTS.md` and its imports.
-   - `.agents/kit.lock`: the hash of the kit rules. `doctor` reports a local edit or a newer kit, and `adopt` never overwrites an edited file without `--force`.
-   Rerunning `adopt` on an up-to-date repo changes nothing.
-   With `--gate` (for a repo without its own local gate), it also adds:
-   - `.agents/gate.py`: kit-owned and locked like the rules. `run` does the essential checks, then each **area** this branch touches (`checks.heavy` is the area `heavy`, touched by every change; `areas:` in `project.yaml` splits work by path, and a review command is an area too). A clean, passing run writes a receipt for that commit; a rerun skips what already passed.
-   - the pre-push hook, once per clone: `python .agents/gate.py install-hook` (it never replaces an existing hook; it says what to add).
-   - `.github/workflows/agent-kit.yml`, seeded once and then the repo's own: every ready PR runs `essential`, then each touched area the receipt (commit status `agent-kit/gate`) does not cover; `release/*` PRs run every touched area; `deep` runs by manual dispatch. Tools CI needs go in `ci.setup`.
-   The receipt is as trustworthy as a push: it catches a forgotten or failed gate, not a deliberate bypass.
+1. `agent-route adopt --repo <path> --egress <class>` (`init` for a new folder; `--gate` for the two-place gate), then `--write`. What it writes: [Project kit](docs/project-kit.md); the gate: [Quality gates](docs/quality-gates.md).
 2. Each agent file in the repo's `.claude/agents/` names its `model:` (`haiku`, `sonnet`, `opus` or a full id); reviewers `opus`.
 3. Add every such agent to `agents` below, with the project's prefix (`myapp-code-reviewer`). `agent-route doctor` in that repo shows what is missing.
 4. GitHub labels for the tags: `agent-route labels --repo owner/name` prints the `gh` commands; add `--apply` to create them.
-5. Point each tool's global instructions at this page once (`~/.claude/CLAUDE.md`, `~/.gemini/GEMINI.md`, `~/.codex/AGENTS.md`, Cursor rules); nothing to copy into each repo.
+5. Point each tool's global instructions at this page once (`agent-route onboard --write` does it for Claude Code, Gemini and Codex; Cursor rules by hand); nothing to copy into each repo.
+6. Working with others: `agent-route protect --repo .` for CODEOWNERS and branch protection ([Quality gates](docs/quality-gates.md)).
 
 ## Plug in a model, provider or tool
 
-- **Different model for a tier:** change `providers.<name>.tiers`. `{effort}` in a model id is filled in with the routed effort.
-- **New provider:** add it under `providers` with `key_env`, `data_policy`, `efforts` and `tiers`, then list it in the harnesses that can use it. Pick the data policy from the provider's terms; when unsure, `retains`.
-- **New tool:** add it under `harnesses` with `detect` (an env var it sets, or a binary), `rules`, `providers`, `signs_in`, `launch` (`{provider}`, `{model}`, `{effort}`) and `tested: null`. Check its flags with `--help`, then set `tested` to that version. `doctor` warns on an untested or newer version.
-- **New task type:** add it to `task_tags.type` and, if it needs its own route, a rule in `routing`.
-
-After any edit to this block run the tests: `uv run scripts/tools/test_agent_route.py`. They fail when the registry is inconsistent or an agent of this checkout is missing from `agents`.
+A different model for a tier or a new provider: [Providers](docs/providers.md). A new tool: [Harnesses](docs/harnesses.md). Run the router's tests after any registry change.
 
 ## Registry
 
