@@ -38,6 +38,7 @@ Rules that never change with the route: review agents run on `heavy` set explici
 - [Project kit](docs/project-kit.md): `adopt` and `init`, kit-owned and repo-owned files, `project.yaml`, agents and labels, `onboard` for a new machine or collaborator.
 - [Quality gates](docs/quality-gates.md): essential, heavy and deep checks; areas, receipt, pre-push hook, CI workflow, branch protection (`protect`).
 - [Review policy](docs/review-policy.md): who reviews on which model, when, what a review checks, findings, what is never relaxed.
+- Multi-session delivery: one orchestrator, one session per issue: scope map, hotspot plan, briefs, pre-PR review, merge and close-out.
 
 ## New project with agents
 
