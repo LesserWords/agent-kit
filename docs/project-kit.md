@@ -43,6 +43,7 @@ ci:
 - Each agent file in `.claude/agents/` names its `model:` (`haiku`, `sonnet`, `opus` or a full id). `doctor` compares them with `agents` in the [Agent models](../AGENT_MODELS.md) registry and reports drift.
 - Keep one read-only repo reviewer agent (`model: opus`) in `.claude/agents/` that resolves `BASE` and `REF` SHAs first and audits changes strictly against that repo's architecture, data isolation, and traceability invariants (registered in `.agents/project.yaml` as a local-only review area).
 - `agent-route labels --repo owner/name [--apply]` creates the `type:`, `size:`, `complexity:` and `risk:` labels, so `route --issue <n>` can read a task's tags from its issue.
+- `agent-route lint-agents [--repo .]` validates `AGENTS.md`, `@`-imports, `.agents/rules/`, `SKILL.md` frontmatter, dead paths, and stray `CLAUDE.md` shadowing; `agent-route hygiene [--repo .]` checks tracked files for `file:///` URIs, local home paths, secret tokens, and repo-configured forbidden tokens.
 
 ## A new machine or collaborator
 

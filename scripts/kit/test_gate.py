@@ -1,8 +1,13 @@
-"""The agent-kit gate: areas, receipt, CI plan, hook. Run: uv run --with pyyaml scripts/kit/test_gate.py"""
+"""The agent-kit gate: areas, receipt, lock, disk floor, partial, carry-over, CI plan, hook.
+Run: uv run --with pyyaml scripts/kit/test_gate.py"""
+import io
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
+from contextlib import redirect_stdout
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -13,7 +18,7 @@ checks:
   essential: ["python -c \\"print('lint ok')\\""]
   heavy: ["python -c \\"print('heavy ok')\\""]
 areas:
-  api: {paths: ["api/**"], run: ["python -c \\"import os,sys; sys.exit(os.path.exists('fail-api'))\\""]}
+  api: {paths: ["api/**"], run: ["python -c \\"import os,sys; sys.exit(os.path.exists('fail-api'))\\""], fast: ["python -c \\"print('api fast')\\""]}
   web: {paths: ["web/**", "package.json"], run: ["python -c \\"print('web ok')\\""], ci: []}
 """
 
@@ -79,6 +84,69 @@ def test_run_writes_receipt_and_reruns_only_what_failed():
         assert g.read_receipt(work) == {"sha": sha, "areas": ["api", "heavy"]}, "web was not touched"
         assert g.run(work) == 0, "a rerun on the same commit skips what passed"
 
+def test_fast_mode_and_plan():
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        work = repo(tmp)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            assert g.run(work, dry_plan=True) == 0
+        out = buf.getvalue()
+        assert "run   heavy" in out and "run   api" in out and "skip  web (not touched)" in out, out
+        assert g.read_receipt(work) is None
+        assert g.run(work, fast=True) == 0
+        assert g.read_receipt(work) is None, "--fast never writes a receipt"
+
+def test_ancestor_carry_over():
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        work = repo(tmp)
+        sha1 = g.git("rev-parse", "HEAD", cwd=work)
+        assert g.run(work) == 0
+        assert g.read_receipt(work) == {"sha": sha1, "areas": ["api", "heavy"]}
+        # Fix-up commit touching only web/: api receipt carries over, heavy and web run.
+        (work / "web").mkdir()
+        (work / "web" / "w.ts").write_text("export const w = 1;\n", encoding="utf-8")
+        sh("git", "add", "-A", cwd=work)
+        sh("git", "commit", "-qm", "web fixup", cwd=work)
+        sha2 = g.git("rev-parse", "HEAD", cwd=work)
+        assert g.run(work) == 0
+        assert g.read_receipt(work) == {"sha": sha2, "areas": ["api", "heavy", "web"]}
+
+def test_requires_partial_omits_area_from_receipt():
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        work = repo(tmp)
+        (work / ".agents" / "project.yaml").write_text(
+            "base: main\nchecks:\n  essential: [\"python -c \\\"print('ok')\\\"\"]\n"
+            "areas:\n  api: {paths: [\"api/**\"], requires: \"python -c \\\"import sys; sys.exit(1)\\\"\", run: [\"python -c \\\"print('run')\\\"\"]}\n",
+            encoding="utf-8",
+        )
+        sh("git", "add", "-A", cwd=work)
+        sh("git", "commit", "-qm", "add requires", cwd=work)
+        assert g.run(work) == 0
+        assert g.read_receipt(work) is None, "PARTIAL area stays out of receipt"
+
+def test_lockfile_affected_cmd_skips_unrelated_package():
+    cfg = {
+        "affected_cmd": "python -c \"print('@repo/web')\"",
+        "areas": {
+            "api": {"paths": ["api/**", "pnpm-lock.yaml"], "dep_files": ["pnpm-lock.yaml"], "package": "@repo/api", "run": ["echo api"]},
+            "web": {"paths": ["web/**", "pnpm-lock.yaml"], "dep_files": ["pnpm-lock.yaml"], "package": "@repo/web", "run": ["echo web"]},
+        },
+    }
+    a = g.areas(cfg)
+    todo, skips = g.resolve_todo(cfg, a, ["pnpm-lock.yaml"], "main", ".")
+    assert todo == ["web"] and skips == {"api": "lockfile change outside its dependencies"}
+
+def test_disk_floor_and_stale_lock():
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        work = repo(tmp)
+        assert not g.check_disk_floor(work, min_gb=9999999)
+        lock = Path(work, g.git("rev-parse", "--git-common-dir", cwd=work), "agent-kit-gate.lock")
+        lock.mkdir(parents=True, exist_ok=True)
+        (lock / "owner").write_text("99999999 /nonexistent\n", encoding="utf-8")
+        with g.gate_lock(work, wait=1, poll=0.05) as acquired:
+            assert acquired.is_dir() and str(os.getpid()) in (acquired / "owner").read_text(encoding="utf-8")
+        assert not lock.exists()
+
 def test_plan_without_receipt_runs_every_touched_area_and_with_one_skips():
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         work = repo(tmp)
@@ -113,8 +181,9 @@ def test_install_hook_once_and_never_over_another():
         assert hook.read_text(encoding="utf-8") == "#!/bin/sh\nmake check\n"
 
 def test_hook_is_valid_sh():
-    if subprocess.run(["sh", "-c", "true"], capture_output=True).returncode == 0:
-        assert subprocess.run(["sh", "-n"], input=g.HOOK, text=True, capture_output=True).returncode == 0
+    sh_bin = shutil.which("sh")
+    if sh_bin and subprocess.run([sh_bin, "-c", "true"], capture_output=True).returncode == 0:
+        assert subprocess.run([sh_bin, "-n"], input=g.HOOK, text=True, capture_output=True).returncode == 0
 
 if __name__ == "__main__":
     tests = [v for k, v in dict(globals()).items() if k.startswith("test_")]

@@ -18,6 +18,8 @@ by check name, e.g. "agy auto-exec": shown as [accepted], not counted). Per repo
   agent-route adopt [--repo .] [--egress open] [--gate] [--write]  # kit rules, project.yaml, lock (+ local gate, CI seed); dry run by default
   agent-route init  ...                                  # same as adopt, for a new repo
   agent-route check --level essential|heavy|deep [--repo .]
+  agent-route lint-agents [--repo .]                     # validate AGENTS.md, @imports, rules and SKILL.md metadata
+  agent-route hygiene [--repo .]                         # check tracked files for file:/// URIs, local paths, secrets and repo tokens
   agent-route stats [--days 30] [--json]                 # how routing went: escalation rate, catch-all share, tiers
 route and escalate append one line to ~/.local/state/agent-kit/routes.jsonl ($AGENT_KIT_STATE; AGENT_KIT_NO_LOG=1 turns it off):
 tags, tier, harness, provider and the repo folder name, never task text.
@@ -504,6 +506,14 @@ def doctor(reg, repo="."):
     kit = kit_state(repo)
     level = "skip" if kit and kit[0].startswith("not adopted") else "warn" if kit else "ok"
     say(level, "kit", "; ".join(kit) if kit else "rules, project.yaml and lock up to date")
+    if Path(repo, "AGENTS.md").is_file() or Path(repo, ".agents").is_dir():
+        lfails, lwarns, _ = lint_agents(repo)
+        if lfails:
+            say("warn", "lint-agents", f"{len(lfails)} failure(s): {lfails[0]}")
+        elif lwarns:
+            say("ok", "lint-agents", f"0 failures ({len(lwarns)} warning(s))")
+        else:
+            say("ok", "lint-agents", "AGENTS.md, @imports and skills valid")
     models = agent_models(repo)
     drift = agent_drift(reg, models)
     if models:
@@ -517,6 +527,226 @@ def doctor(reg, repo="."):
     print(f'DELEGATE (only when a route says "may delegate"): {delegate}' if delegate
           else "DELEGATE: none; use a fast-tier subagent for read-only work")
     return 1 if missing else 0
+
+# --- agent config lint & public hygiene -----------------------------------
+
+SKIP_DIRS = {".git", "node_modules", ".claude", ".venv", "venv", "dist", "build", "__pycache__", "target"}
+TEXT_SKIP_SUFFIXES = {
+    ".png", ".jpg", ".jpeg", ".gif", ".ico", ".webp", ".pdf", ".woff", ".woff2",
+    ".pyc", ".pyo", ".db", ".sqlite", ".zip", ".gz", ".whl", ".exe", ".dll", ".asar",
+}
+OVERLAP_STOP = set("when with that this from your have about used using before into also each them they then what which while".split())
+HYGIENE_CHECKS = (
+    ("local_file_uri", re.compile("file" + r":///[A-Za-z]:/")),
+    ("local_home_path", re.compile(r"(?:[A-Za-z]:\\+Users\\+[^\s\"'<>`]+|/(?:Users|home)/[^\s\"'<>`]+/)")),
+    ("secret_token", re.compile(r"\b(?:ghp|github_pat)_[A-Za-z0-9_]{10,}|\bsk-[A-Za-z0-9_-]{16,}|\bAKIA[0-9A-Z]{12}|-----BEGIN [A-Z ]+" + r"KEY-----")),
+)
+
+def _frontmatter(text):
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return {}
+    try:
+        end = lines.index("---", 1)
+    except ValueError:
+        return {}
+    try:
+        data = yaml.safe_load("\n".join(lines[1:end]))
+        return data if isinstance(data, dict) else {}
+    except yaml.YAMLError:
+        return {}
+
+def _strip_fences(text):
+    return re.sub(r"```.*?```", "", text, flags=re.S)
+
+def lint_agents(repo="."):
+    """(fails, warns, stats): validate AGENTS.md, @imports, .agents/rules, and .agents/skills."""
+    root = Path(repo).resolve()
+    fails, warns = [], []
+    skill_roots = sorted(
+        {p for pat in (".agents/skills", "*/.agents/skills", "*/*/.agents/skills") for p in root.glob(pat)
+         if p.is_dir() and not any(part in SKIP_DIRS for part in p.relative_to(root).parts[:-2])}
+    )
+    skills = []
+    for sr in sorted(skill_roots):
+        for d in sorted(p for p in sr.iterdir() if p.is_dir() and p.name not in SKIP_DIRS):
+            rel_dir = d.relative_to(root).as_posix()
+            sf = d / "SKILL.md"
+            if not sf.is_file():
+                fails.append(f"{rel_dir}: missing SKILL.md")
+                continue
+            body = read(sf)
+            fm = _frontmatter(body)
+            name, desc = str(fm.get("name") or "").strip(), str(fm.get("description") or "").strip()
+            if not name or not desc:
+                fails.append(f"{sf.relative_to(root).as_posix()}: frontmatter needs name and description")
+            elif name != d.name:
+                fails.append(f"{sf.relative_to(root).as_posix()}: name {name!r} != directory {d.name!r}")
+            if "AGENTS.md" not in body:
+                for nested in d.rglob("AGENTS.md"):
+                    fails.append(f"{nested.relative_to(root).as_posix()}: vendored AGENTS.md inside skill")
+            skills.append((rel_dir, name or d.name, desc))
+
+    lock_file = root / "skills-lock.json"
+    if lock_file.is_file():
+        try:
+            lock_data = json.loads(read(lock_file))
+            have = {n for _, n, _ in skills}
+            for sname in lock_data.get("skills") or {}:
+                if sname not in have:
+                    fails.append(f"skills-lock.json: {sname!r} has no directory under .agents/skills")
+        except ValueError:
+            fails.append("skills-lock.json: invalid JSON")
+
+    docs = []
+    for cand in (root / "AGENTS.md", root / ".agents" / "AGENTS.md"):
+        if cand.is_file():
+            docs.append(cand)
+    for d in sorted(p for p in root.iterdir() if p.is_dir() and p.name not in SKIP_DIRS and not p.name.startswith(".")):
+        if (d / "AGENTS.md").is_file():
+            docs.append(d / "AGENTS.md")
+        for sub in sorted(s for s in d.iterdir() if s.is_dir() and s.name not in SKIP_DIRS):
+            if (sub / "AGENTS.md").is_file():
+                docs.append(sub / "AGENTS.md")
+    rules_dir = root / ".agents" / "rules"
+    rule_files = sorted(rules_dir.glob("*.md")) if rules_dir.is_dir() else []
+    docs.extend(rule_files)
+
+    is_git = (root / ".git").exists()
+    tracked = run(["git", "-C", str(root), "ls-files"])[1].splitlines() if is_git else []
+    known = set()
+    for f in tracked:
+        parts = f.split("/")
+        for i in range(len(parts)):
+            for j in range(i + 1, len(parts) + 1):
+                known.add("/".join(parts[i:j]))
+    root_entries = {p.name for p in root.iterdir()}
+
+    missing = {}
+    imported = set()
+    combined_entry_text = ""
+    for doc in docs:
+        rel_doc = doc.relative_to(root).as_posix()
+        raw = read(doc)
+        if doc in (root / "AGENTS.md", root / ".agents" / "AGENTS.md"):
+            combined_entry_text += "\n" + raw
+        stripped = _strip_fences(raw)
+        for m in re.finditer(r"`([^`\s]+)`", stripped):
+            tok = m.group(1)
+            if "/" not in tok or re.search(r"^(?:/|\./|https?:|-|~)|[*<>{}$|:@#?=\[\]]|\.\.\.|X\.Y", tok):
+                continue
+            p = tok.rstrip("/")
+            if "/" not in p:
+                continue
+            first, last = p.split("/", 1)[0], p.rsplit("/", 1)[-1]
+            if not ("." in last or p.startswith(".") or first in root_entries or (doc.parent / first).is_dir()):
+                continue
+            bases = [root, doc.parent, *(sub for sub in root.iterdir() if sub.is_dir() and sub.name not in SKIP_DIRS)]
+            if any((b / p).exists() for b in bases) or p in known:
+                continue
+            missing.setdefault(p, set()).add(rel_doc)
+        for m in re.finditer(r"^@(\S+)\s*$", stripped, re.M):
+            target = (doc.parent / m.group(1)).resolve()
+            if not target.exists():
+                fails.append(f"{rel_doc}: @{m.group(1)} does not exist")
+            else:
+                try:
+                    imported.add(target.relative_to(root).as_posix())
+                except ValueError:
+                    pass
+
+    if missing:
+        ignored = set()
+        if is_git:
+            probe = "\n".join(x for p in missing for x in (p, f"{p}/x"))
+            r = subprocess.run(["git", "-C", str(root), "check-ignore", "--no-index", "--stdin"],
+                               input=probe.encode("utf-8"), capture_output=True)
+            ignored = {ln.strip().strip('"') for ln in r.stdout.decode("utf-8", errors="replace").splitlines()}
+        for p, where in sorted(missing.items()):
+            if p not in ignored and f"{p}/x" not in ignored:
+                fails.append(f"{', '.join(sorted(where))}: `{p}` does not exist")
+
+    for rf in rule_files:
+        rel_r = rf.relative_to(root).as_posix()
+        if rel_r not in imported:
+            if rf.name in combined_entry_text or rel_r in combined_entry_text:
+                warns.append(f"{rel_r}: linked in prose/docs, not @-imported by AGENTS.md")
+            else:
+                fails.append(f"{rel_r}: not imported or referenced by AGENTS.md")
+
+    cur = root
+    home_res = HOME.resolve()
+    while True:
+        if (root / "AGENTS.md").is_file() and cur != home_res:
+            for alt in ("CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"):
+                if (cur / alt).is_file():
+                    warns.append(f"{(cur / alt).as_posix()} exists: Claude Code reads it instead of AGENTS.md")
+        if cur == cur.parent or cur.parent == home_res:
+            break
+        cur = cur.parent
+
+    if is_git and (root / ".githooks").is_dir():
+        code, hooks_path = run(["git", "-C", str(root), "config", "--get", "core.hooksPath"])
+        hp = hooks_path.strip()
+        if code == 0 and hp and Path(root, hp).resolve() != (root / ".githooks").resolve():
+            warns.append(f"core.hooksPath is {hp!r}, not this checkout's .githooks")
+
+    def _words(desc):
+        return {w for w in re.findall(r"[a-z][a-z-]{3,}", desc.lower()) if w not in OVERLAP_STOP}
+
+    word_sets = [(rel_dir, _words(desc)) for rel_dir, _, desc in skills]
+    for i in range(len(word_sets)):
+        for j in range(i + 1, len(word_sets)):
+            a_dir, a_w = word_sets[i]
+            b_dir, b_w = word_sets[j]
+            inter = len(a_w & b_w)
+            jacc = inter / (len(a_w | b_w) or 1)
+            if jacc >= 0.6:
+                warns.append(f"overlap {jacc:.2f}: {a_dir} ~ {b_dir}")
+
+    return fails, warns, {"skills": len(skills), "docs": len(docs)}
+
+def check_hygiene(repo="."):
+    """List local-path, file:///, secret-pattern, and repo-configured hygiene findings on tracked files."""
+    import fnmatch
+
+    root = Path(repo).resolve()
+    cfg = load_yaml(root / ".agents" / "project.yaml")
+    hyg = cfg.get("hygiene") or {}
+    ignore_globs = list(hyg.get("ignore_paths") or [])
+    forb_paths = list(hyg.get("forbidden_paths") or [])
+    forb_tokens = [(t, re.compile(rf"(?<!\w){re.escape(t)}(?!\w)", re.I)) for t in (hyg.get("forbidden_tokens") or []) if t]
+
+    if (root / ".git").exists():
+        files = run(["git", "-C", str(root), "ls-files"])[1].splitlines()
+    else:
+        files = [p.relative_to(root).as_posix() for p in root.rglob("*")
+                 if p.is_file() and not any(part in SKIP_DIRS for part in p.parts)]
+
+    findings = []
+    for rel_f in sorted(files):
+        if any(fnmatch.fnmatchcase(rel_f, g) for g in ignore_globs):
+            continue
+        if any(rel_f.startswith(pref) for pref in forb_paths):
+            findings.append(f"{rel_f}: forbidden path prefix")
+        p = root / rel_f
+        if p.suffix.lower() in TEXT_SKIP_SUFFIXES or not p.is_file():
+            continue
+        try:
+            raw = p.read_bytes()
+        except OSError:
+            continue
+        if b"\x00" in raw:
+            continue
+        text = raw.decode("utf-8", errors="replace")
+        for lineno, line in enumerate(text.splitlines(), 1):
+            for kind, rx in HYGIENE_CHECKS:
+                if rx.search(line):
+                    findings.append(f"{rel_f}:{lineno}: {kind}")
+            for tok, rx in forb_tokens:
+                if rx.search(line):
+                    findings.append(f"{rel_f}:{lineno}: forbidden token {tok!r}")
+    return findings
 
 # --- onboard (a person's machine) and protect (a GitHub repo) -------------
 
@@ -651,11 +881,29 @@ def main(argv=None):
     ck = sub.add_parser("check")
     ck.add_argument("--level", choices=LEVELS, required=True)
     ck.add_argument("--repo", default=".")
+    la = sub.add_parser("lint-agents")
+    la.add_argument("--repo", default=".")
+    hy = sub.add_parser("hygiene")
+    hy.add_argument("--repo", default=".")
     a = p.parse_args(argv)
     reg = load_registry()
 
     if a.cmd == "doctor":
         return doctor(reg, a.repo)
+    if a.cmd == "lint-agents":
+        fails, warns, st = lint_agents(a.repo)
+        for w in warns:
+            print(f"  WARN  {w}")
+        for f in fails:
+            print(f"  FAIL  {f}")
+        print(f"lint-agents: {st['skills']} skill(s), {st['docs']} doc(s), {len(fails)} failure(s), {len(warns)} warning(s)")
+        return 1 if fails else 0
+    if a.cmd == "hygiene":
+        findings = check_hygiene(a.repo)
+        for item in findings:
+            print(f"[hygiene] {item}")
+        print(f"hygiene: {len(findings)} finding(s)")
+        return 1 if findings else 0
     if a.cmd == "onboard":
         actions, notes = onboard_plan(reg)
         for level, name, detail in notes:

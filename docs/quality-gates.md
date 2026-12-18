@@ -20,14 +20,26 @@ An area is a set of paths and the commands that prove them. `checks.heavy` is th
 
 ## Before a push
 
-`python .agents/gate.py install-hook` adds a pre-push hook once per clone. It never replaces an existing hook; it says what to add to it. On each push the hook runs `gate.py run`:
+`python .agents/gate.py install-hook` adds a pre-push hook once per clone. It never replaces an existing hook; it says what to add to it. On each push the hook runs `gate.py run` (`--plan` previews which areas run vs skip, `--fast` iterates locally without earning a receipt):
 
-1. the essential checks;
-2. each area the branch touches, counted against `base` (every area when the base is unknown, and on `release/*` branches);
-3. it skips an area that already passed on this exact commit, so a retry after one failure runs only what failed;
-4. it prints `PASS`, `FAIL` or `SKIP (reason)` per area and blocks the push on any failure.
+1. checks the free-disk floor (`GATE_MIN_FREE_GB`, default `5`) and acquires a per-clone lock (`GATE_LOCK_WAIT`, taking over dead PID locks);
+2. runs the essential checks;
+3. checks each area the branch touches against `base` (every area when the base is unknown, and on `release/*` branches; lockfile-only changes filter via optional `dep_files` + `package` + `affected_cmd`);
+4. skips areas already passed on `HEAD` or carried over from an ancestor receipt when the delta since that commit didn't touch them;
+5. marks any area whose `requires:` precheck fails locally as `PARTIAL` (never enters the receipt, so CI still runs it);
+6. prints `PASS`, `PARTIAL`, `FAIL` or `SKIP (reason)` per area and blocks the push on any failure.
 
-A run on a clean tree whose commit did not change during the run writes a **receipt**: the commit and the areas that passed. After the push, the hook posts it in the background as the commit status `agent-kit/gate` (`passed: api heavy`). `git push --no-verify` skips the gate: no receipt, so CI runs everything the branch touches.
+A full run on a clean tree whose commit did not change during the run writes a **receipt**: the commit and the areas that passed. After the push, the hook posts it in the background as the commit status `agent-kit/gate` (`passed: api heavy`). `git push --no-verify` skips the gate: no receipt, so CI runs everything the branch touches.
+
+## Optional kit helpers
+
+Single-file `uv`/Python checks shipped alongside the gate:
+
+- **`red_evidence.py`**: verifies `test(red):` commits in a detached worktree (`pytest` + `vitest`), rejecting non-evidence failures (`NotImplementedError`, import/collection/syntax/missing-table errors) so only real assertion failures prove red-first TDD.
+- **`pr_links.py`**: enforces Conventional Commit PR titles, linked issues, and blocks any `Follow-ups` / `Not fixed here` heading missing an issue reference.
+- **`stale.py`**: read-only session-start/gate/weekly sweep flagging conflicting or aged PRs, due-soon issues, stale handoff blocks, unfiled merged follow-ups, and open owner checklist rows.
+- **`flaky.py`**: records Playwright and Vitest retry-passes into a shared `<git-common-dir>/flaky.log` ledger across worktrees and warns once a test reaches 3 flakes.
+- **`hotspots.py`**: joins complexity JSON with coverage JSON into a top-10 CRAP ranking (`complexity^2 * (1 - cov)^3 + complexity`).
 
 ## In CI
 
@@ -57,3 +69,5 @@ Add these repo-owned checks under `checks.essential`, `checks.deep`, or `areas:`
 - **Targeted invariant mutation gate**: run fast, hand-crafted mutants against core domain invariants in `checks.deep` to verify tests fail when behavior breaks, at a fraction of whole-repo mutation cost.
 - **Commit-pinned delivery evidence**: have a single delivery gate command record passing suites against the exact commit SHA (`evidence.json`) so releases and roadmaps cite verified runs.
 - **Architectural boundary & complexity baselines**: enforce inward dependency boundaries (`dependency-cruiser`, `import-linter`) with an explicit known-violations baseline that can only shrink, alongside complexity, duplication, and dead-code checks (`fallow`, `vulture`, `jscpd`).
+- **100% diff coverage & slice-gated traceability**: pair `diff-cover --fail-under=100` on changed lines with specification checks that validate scenario-to-test links as each plan slice is checked off.
+- **Local-vs-CI gate parity test**: include an automated unit test asserting every CI job has a matching local gate step (or explicit release-only exemption) so local and CI gates never drift silently.

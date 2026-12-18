@@ -324,6 +324,35 @@ def test_accepted_warning_is_not_a_warning():
     assert lines[0].startswith("[accepted] agy auto-exec: runs commands"), lines
     assert lines[1] == "[warn] agy grants: remove: x" and lines[2] == "[ok] agy auto-exec: fine", lines
 
+def test_lint_agents_rules_skills_and_paths():
+    with tempfile.TemporaryDirectory() as tmp:
+        ar.write(Path(tmp, "AGENTS.md"), "# Agent\n\n@.agents/rules/good.md\nSee `src/missing.py` and `tier/effort`.\n")
+        ar.write(Path(tmp, ".agents/rules/good.md"), "# Good\n")
+        ar.write(Path(tmp, ".agents/rules/orphan.md"), "# Orphan\n")
+        ar.write(Path(tmp, ".agents/skills/s-one/SKILL.md"), "---\nname: wrong-name\ndescription: alpha beta gamma delta\n---\n")
+        ar.write(Path(tmp, ".agents/skills/s-two/SKILL.md"), "---\nname: s-two\ndescription: alpha beta gamma delta\n---\n")
+        ar.write(Path(tmp, ".agents/skills/s-two/AGENTS.md"), "shadow\n")
+        ar.write(Path(tmp, "CLAUDE.md"), "# shadows\n")
+        fails, warns, st = ar.lint_agents(tmp)
+        assert st["skills"] == 2
+        assert any("`src/missing.py` does not exist" in f for f in fails), fails
+        assert not any("tier/effort" in f for f in fails), f"prose pair should not fail: {fails}"
+        assert any("orphan.md" in f for f in fails), fails
+        assert any("wrong-name" in f for f in fails), fails
+        assert any("vendored AGENTS.md" in f for f in fails), fails
+        assert any("CLAUDE.md exists" in w for w in warns), warns
+
+def test_check_hygiene_finds_paths_uris_secrets_and_tokens():
+    with tempfile.TemporaryDirectory() as tmp:
+        ar.write(Path(tmp, ".agents/project.yaml"), "egress: open\nhygiene:\n  forbidden_tokens: [SecretBrand]\n  ignore_paths: [tests/**]\n")
+        ar.write(Path(tmp, "src/bad.md"), "See file:" + "///C:/work/x and /" + "Users/alice/dev and SecretBrand docs\n")
+        ar.write(Path(tmp, "tests/fixture.md"), "file:" + "///C:/work/x\n")
+        findings = ar.check_hygiene(tmp)
+        assert any("local_file_uri" in f for f in findings), findings
+        assert any("local_home_path" in f for f in findings), findings
+        assert any("SecretBrand" in f for f in findings), findings
+        assert not any(f.startswith("tests/fixture.md") for f in findings), findings
+
 if __name__ == "__main__":
     tests = [v for k, v in dict(globals()).items() if k.startswith("test_")]
     for t in tests:
