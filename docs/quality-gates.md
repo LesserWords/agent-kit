@@ -47,3 +47,13 @@ A run on a clean tree whose commit did not change during the run writes a **rece
 ## Trust
 
 A commit status is as trustworthy as a push: whoever can push can post one. The receipt catches a forgotten or failed gate, not a deliberate bypass. Release PRs always run everything, and branch protection plus code-owner review are the hard stops.
+
+## Recommended repo gates
+
+Add these repo-owned checks under `checks.essential`, `checks.deep`, or `areas:` as a codebase grows:
+
+- **Roadmap honesty gate**: fails CI if the roadmap marks a feature as delivered without a passing evidence commit in branch history, leaves dangling feature or decision IDs without ADRs, or drops below scenario counts. Requires full git history in CI (`fetch-depth: 0`).
+- **Executable spec & flow coverage gates**: tie specification scenarios and critical user flows directly to test files, failing when a scenario has no runnable test and requiring an explicit allowlist for manual-only steps.
+- **Targeted invariant mutation gate**: run fast, hand-crafted mutants against core domain invariants in `checks.deep` to verify tests fail when behavior breaks, at a fraction of whole-repo mutation cost.
+- **Commit-pinned delivery evidence**: have a single delivery gate command record passing suites against the exact commit SHA (`evidence.json`) so releases and roadmaps cite verified runs.
+- **Architectural boundary & complexity baselines**: enforce inward dependency boundaries (`dependency-cruiser`, `import-linter`) with an explicit known-violations baseline that can only shrink, alongside complexity, duplication, and dead-code checks (`fallow`, `vulture`, `jscpd`).

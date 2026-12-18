@@ -49,6 +49,30 @@ Rules that never change with the route: review agents run on `heavy` set explici
 5. Point each tool's global instructions at this page once (`agent-route onboard --write` does it for Claude Code, Gemini and Codex; Cursor rules by hand); nothing to copy into each repo.
 6. Working with others: `agent-route protect --repo .` for CODEOWNERS and branch protection ([Quality gates](docs/quality-gates.md)).
 
+## When to use Fable 5.2
+
+Decided 2026-12-17. Fable 5.2 (`claude-fable-5-2`) stays **out of the registry**: `heavy` remains Opus 5.5 and the router never picks Fable. Choose it by hand, per session, for the cases below.
+
+**Use Fable 5.2 for:**
+- **Framing work that is still open:** the goal is known but not the approach, the problem statement or the trade-offs. Planning and design of M/L work with several readings (the `grilling` step), ADRs, architecture choices, scope maps for Multi-session delivery.
+- **Writing the plan others execute:** a Fable session produces the plan, the briefs and the success criteria; Opus or Sonnet sessions implement them.
+- **Cross-domain synthesis:** strategy or product questions that pull from several fields, where Opus tends to stay narrow and miss edge cases at the concept level.
+- **Taste-led creative and visual direction** in the Workshop (site or deck design, art direction) when no brand system fixes the choices yet. With a brand kit in place, Opus follows it as well.
+
+**Keep Opus 5.5 (or the routed tier) for:**
+- **Implementation**, including the orchestrator that dispatches and merges implementer sessions. Opus executes a specified plan about as well, faster, and at half the price per token; Fable can loop on well-trodden code.
+- **Reviews.** They stay `heavy` (Opus) and pinned, as [Review policy](docs/review-policy.md) says. A Fable second read of a branch is optional, only on a decision-heavy change, never instead of the pinned review.
+- **Anything already well specified** (detailed brief, skill or template that makes the decisions): Fable adds cost without a quality gain there.
+
+**How to run it:**
+- **Give it the goal, not the steps.** Prompts written for older models are too prescriptive and flatten Fable's advantage; state outcome, constraints and success criteria, and leave the approach to it.
+- **Effort:** start Fable at `high`; go to `xhigh` only where a gain is measured. Fable at `medium`/`high` is the replacement for Opus at `xhigh` on hard work, not for Opus at `medium`.
+- **Cost:** Fable costs 2× Opus 5.5 per token ($8/$40 vs $4/$20 per MTok). Per task it is only cheaper when it replaces Opus running at a high effort; where Opus at `medium` already does the job, Fable costs more.
+- **Switch at session boundaries, not mid-session.** A switch makes the new model re-read the whole conversation at full input price (the cache is per model). Hand off through a written artifact (plan, design doc, issue) and start a fresh session on the other model.
+- **Egress:** Fable 5.2 needs 30-day retention on the API (no zero data retention), so it is reachable only through the `anthropic` provider or a Claude subscription, never through the `zdr` OpenRouter route. Check the repo's egress class before sending private material.
+
+**Review trigger:** revisit after a month of use, or when Fable's price changes or a new Opus ships. If Fable planning sessions are clearly paying off, add a `frontier` tier to the registry for `design` and `orchestration` planning (router and its tests change with it).
+
 ## Plug in a model, provider or tool
 
 A different model for a tier or a new provider: [Providers](docs/providers.md). A new tool: [Harnesses](docs/harnesses.md). Run the router's tests after any registry change.
