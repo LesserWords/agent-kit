@@ -6,6 +6,7 @@
 
 Run: uv run scripts/tools/test_agent_route.py
 """
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -120,6 +121,47 @@ def test_delegation():
     assert ar.subtask_hint(REG, lookup, "open") is None
     assert ar.subtask_hint(REG, {**ar.DEFAULT_TAGS, "type": "design"}, "personal") is None
 
+SHARE = {"implementer": {"open": "agy"}, "types": ["edit", "bugfix", "feature", "refactor", "docs"],
+         "target": {"agy": 50, "claude-code": 50}}
+
+def with_share(share=SHARE):
+    return {**{k: v for k, v in REG.items() if k != "share"}, **({"share": share} if share else {})}
+
+def test_share_moves_open_implementer_routes():
+    reg = with_share()
+    assert ar.share_harness(reg, ar.route(reg, {"type": "feature"}), "open") == "agy"
+    assert ar.share_harness(reg, ar.route(reg, {"type": "bugfix", "risk": "high"}), "open") == "agy"
+    assert ar.pick(reg, "agy", "default", "medium", "open", environ={})["model"] == "claude-sonnet-5-5-medium"
+    for tags in ({"type": "review"}, {"type": "test"}, {"type": "orchestration"}):  # reviews, tests, gates stay put
+        assert ar.share_harness(reg, ar.route(reg, tags), "open") is None, tags
+
+def test_share_leaves_private_and_personal_routes():
+    reg = with_share()
+    for egress in ("private", "personal"):
+        assert ar.share_harness(reg, ar.route(reg, {"type": "feature"}), egress) is None, egress
+
+def test_no_share_setting_changes_nothing():
+    reg = with_share(None)
+    assert ar.share_harness(reg, ar.route(reg, {"type": "feature"}), "open") is None
+    assert ar.share_line(reg) is None
+
+def test_share_line_and_harness_counts():
+    from datetime import datetime, timezone
+    ev = [{"ts": "2026-12-30T10:00:00+00:00", "kind": "route", "repo": "a", "tier": "default", "harness": h}
+          for h in ("agy", "agy", "claude-code")]
+    st = ar.stats(ev, 30, datetime(2026, 12, 31, tzinfo=timezone.utc))
+    assert st["harnesses"] == {"agy": 2, "claude-code": 1}
+    line = ar.share_line(with_share(), st)
+    assert "open → agy" in line and "target agy 50, claude-code 50" in line and "agy 2, claude-code 1" in line
+
+def test_share_block_is_private_in_the_registry():
+    """The owner's share preference must never reach the public kit: every line of the block carries the private mark."""
+    text = ar.REGISTRY.read_text(encoding="utf-8")
+    block = re.search(r"^share:.*?(?=^\S)", text, re.S | re.M)
+    if block:
+        lines = [ln for ln in block.group(0).splitlines() if ln.strip()]
+        assert all(re.search(r"#\s*private\b", ln) for ln in lines), lines
+
 def test_detect_harness():
     def which(*names):
         return lambda b: f"/bin/{b}" if b in names else None
@@ -225,6 +267,9 @@ def test_adopt_gate_adds_gate_and_ci_seed_and_tracks_drift():
         assert apply(tmp, gate=True) == [("create", ".agents/gate.py"), ("create", ".github/workflows/agent-kit.yml"),
                                          ("update", ".agents/kit.lock")]
         assert ".agents/gate.py" in ar.read(Path(tmp, ".agents/kit.lock")) and lock_before != ar.read(Path(tmp, ".agents/kit.lock"))
+        ci = ar.read(Path(tmp, ".github/workflows/agent-kit.yml"))  # CI cost recipe of the seed
+        assert "cancel-in-progress: true" in ci and ci.count("timeout-minutes:") == ci.count("runs-on:") > 0
+        assert "ready_for_review" in ci and "!github.event.pull_request.draft" in ci
         assert ar.kit_state(tmp) == [] and ar.adopt_plan(REG, tmp) == ([], []), "the gate stays managed without --gate"
         ar.write(Path(tmp, ".github/workflows/agent-kit.yml"), "edited\n")
         assert ar.adopt_plan(REG, tmp, gate=True) == ([], []), "the CI workflow is the repo's after the seed"

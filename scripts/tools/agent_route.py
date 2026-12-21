@@ -159,6 +159,28 @@ def subtask_hint(reg, tags, egress):
     return (f"read-only parts ({', '.join(d['types'])}) may still delegate: route each on its own, e.g. "
             f"--type {d['types'][1]} --size M --complexity low --risk low --files N")
 
+def share_harness(reg, res, egress):
+    """The owner's `share:` preference: the harness an implementer route goes to in this egress class, or None.
+    Pinned routes (reviews) and task types outside share.types (tests, design, orchestration) never move."""
+    share = reg.get("share") or {}
+    if res["pin"] or res["tags"]["type"] not in share.get("types", []):
+        return None
+    return (share.get("implementer") or {}).get(egress)
+
+def share_line(reg, st=None):
+    """One line for doctor: the preference, its target and the routes logged per harness; None without a setting."""
+    share = reg.get("share")
+    if not share:
+        return None
+    fmt = lambda d: ", ".join(f"{k} {v}" for k, v in d.items())  # noqa: E731
+    pref = ", ".join(f"{e} → {h}" for e, h in (share.get("implementer") or {}).items()) or "none"
+    line = f"implementers {pref} ({', '.join(share.get('types', []))})"
+    if share.get("target"):
+        line += f" · target {fmt(share['target'])}"
+    if st is not None:
+        line += f" · routed {st['days']}d: {fmt(st['harnesses']) or 'nothing logged'}"
+    return line
+
 def escalate(reg, rung):
     ladder = reg["ladder"]
     if rung not in ladder:
@@ -203,16 +225,18 @@ def stats(events, days=30, now=None):
     escal = [e for e in recent if e.get("kind") == "escalate"]
     n = len(routes)
     share = (lambda k: round(sum(1 for e in routes if k(e)) / n, 2) if n else None)
-    tiers, repos, rungs = {}, {}, {}
+    tiers, repos, rungs, harnesses = {}, {}, {}, {}
     for e in routes:
         tiers[e["tier"]] = tiers.get(e["tier"], 0) + 1
         repos[e["repo"]] = repos.get(e["repo"], 0) + 1
+        if e.get("harness"):
+            harnesses[e["harness"]] = harnesses.get(e["harness"], 0) + 1
     for e in escal:
         rungs[e["from"]] = rungs.get(e["from"], 0) + 1
     return {"days": days, "routes": n, "escalations": len(escal),
             "escalation_rate": round(len(escal) / n, 2) if n else None,
             "catch_all_share": share(lambda e: e.get("catch_all")), "heavy_share": share(lambda e: e["tier"] == "heavy"),
-            "tiers": tiers, "repos": repos, "escalated_from": dict(sorted(rungs.items(), key=lambda kv: -kv[1]))}
+            "tiers": tiers, "repos": repos, "harnesses": harnesses, "escalated_from": dict(sorted(rungs.items(), key=lambda kv: -kv[1]))}
 
 # --- project kit ----------------------------------------------------------
 
@@ -463,6 +487,8 @@ def doctor(reg, repo="."):
             say("note", f"provider {name}", f"requires {prov['requires']} (not checkable from here)")
     egress, explicit = repo_egress(reg, repo)
     say("ok" if explicit else "warn", "egress", egress if explicit else f"{egress} (default; set egress: in .agents/project.yaml)")
+    line = share_line(reg, stats(read_events()))
+    say("ok" if line else "skip", "share", line or "no share: in the registry; routes use local.yaml or the detected harness")
 
     d = reg["delegation"]
     agy = shutil.which("agy") or find_bin("agy")
@@ -988,6 +1014,8 @@ def main(argv=None):
               f" · catch-all {st['catch_all_share']} · heavy {st['heavy_share']}")
         print("tiers: " + ", ".join(f"{k} {v}" for k, v in st["tiers"].items()))
         print("repos: " + ", ".join(f"{k} {v}" for k, v in st["repos"].items()))
+        if st["harnesses"]:
+            print("harnesses: " + ", ".join(f"{k} {v}" for k, v in st["harnesses"].items()))
         if st["escalated_from"]:
             print("escalated from: " + ", ".join(f"{k} {v}" for k, v in st["escalated_from"].items()))
         return 0
@@ -1010,12 +1038,12 @@ def main(argv=None):
     tags.update({k: getattr(a, k) for k in (*DEFAULT_TAGS, "status") if getattr(a, k)})
     res = route(reg, tags)
     local = load_yaml(LOCAL)
-    harness = a.harness or local.get("harness") or detect_harness(reg)
-    if harness not in reg["harnesses"]:
-        sys.exit(f"harness {harness!r} is not one of {list(reg['harnesses'])}")
     egress = a.egress or repo_egress(reg)[0]
     if egress not in reg["egress"]:
         sys.exit(f"--egress {egress!r} is not one of {list(reg['egress'])}")
+    harness = a.harness or share_harness(reg, res, egress) or local.get("harness") or detect_harness(reg)
+    if harness not in reg["harnesses"]:
+        sys.exit(f"harness {harness!r} is not one of {list(reg['harnesses'])}")
     res.update(harness=harness, egress=egress, **pick(reg, harness, res["tier"], res["effort"], egress, local.get("providers") or ()),
                next=escalate(reg, f"{res['tier']}/{res['effort']}"), delegate=delegable(reg, res["tags"], a.files, egress))
     log_event({"kind": "route", "tags": res["tags"], "tier": res["tier"], "effort": res["effort"], "rule": res["rule"],
