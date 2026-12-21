@@ -125,8 +125,8 @@ harnesses:               # where the agent runs. Env markers win over binaries; 
     detect: {bin: [agy]}
     rules: GEMINI.md
     providers: [antigravity]
-    launch: "agy --model {model}"
-    tested: "1.5.32"
+    launch: 'agy -p "<brief>" --model {model} --mode accept-edits --output-format json --print-timeout 0'  # headless: edits only; commands come back in denied_actions, the orchestrator runs them and resumes with --conversation <id>
+    tested: "1.6.1"
   opencode:
     detect: {bin: [opencode]}
     rules: AGENTS.md

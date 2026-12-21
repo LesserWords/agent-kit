@@ -62,6 +62,8 @@ def test_pick_per_harness():
     assert ar.pick(REG, "opencode", "default", "medium", "private", environ=KEYS)["launch"] == (
         "opencode run -m openrouter/anthropic/claude-sonnet-5.5 --variant medium")
     assert ar.pick(REG, "claude-ai", "fast", "low", "personal", environ={})["launch"] is None
+    # a routed agy implementation runs headless: it edits, the orchestrating session runs commands
+    assert ar.pick(REG, "agy", "default", "medium", "open", environ={})["launch"].startswith("agy -p ")
 
 def test_egress_refuses_retaining_providers():
     assert ar.pick(REG, "agy", "fast", "low", "open", environ={})["model"] == "gemini-4-neon-low"
@@ -386,6 +388,29 @@ def test_lint_agents_rules_skills_and_paths():
         assert any("wrong-name" in f for f in fails), fails
         assert any("vendored AGENTS.md" in f for f in fails), fails
         assert any("CLAUDE.md exists" in w for w in warns), warns
+
+def test_lint_agents_skips_placeholder_patterns():
+    with tempfile.TemporaryDirectory() as tmp:
+        ar.write(Path(tmp, "AGENTS.md"), "Posts go in `posts/NNN-YYYY-MM-DD-slug.md` and `posts/gone.md`.\n")
+        Path(tmp, "posts").mkdir()
+        fails, _, _ = ar.lint_agents(tmp)
+        assert not any("NNN-YYYY" in f for f in fails), fails
+        assert any("posts/gone.md" in f for f in fails), fails
+
+def test_lint_agents_resolves_against_main_checkout_in_a_worktree():
+    with tempfile.TemporaryDirectory() as tmp:
+        main, wt = Path(tmp, "parent/main"), Path(tmp, "parent/main/.claude/worktrees/wt")
+        ar.write(main / "AGENTS.md", "x\n")
+        ar.write(Path(tmp, "parent/Sibling/readme.md"), "x\n")
+        ar.write(main / ".git/sync.log", "x\n")
+        ar.run(["git", "init", "-q", str(main)])
+        ar.run(["git", "-C", str(main), "add", "AGENTS.md"])
+        ar.run(["git", "-C", str(main), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"])
+        ar.run(["git", "-C", str(main), "worktree", "add", "-q", str(wt)])
+        ar.write(wt / "AGENTS.md", "See `../Sibling`, `.git/sync.log` and `../Nope/x.md`.\n")
+        fails, _, _ = ar.lint_agents(wt)
+        assert not any("Sibling" in f or "sync.log" in f for f in fails), fails
+        assert any("../Nope/x.md" in f for f in fails), fails
 
 def test_check_hygiene_finds_paths_uris_secrets_and_tokens():
     with tempfile.TemporaryDirectory() as tmp:

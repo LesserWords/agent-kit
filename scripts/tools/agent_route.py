@@ -639,6 +639,8 @@ def lint_agents(repo="."):
     docs.extend(rule_files)
 
     is_git = (root / ".git").exists()
+    # in a linked worktree, `../sibling` and `.git/...` are written from the main checkout
+    main = Path(run(["git", "-C", str(root), "rev-parse", "--path-format=absolute", "--git-common-dir"])[1].strip()).parent if (root / ".git").is_file() else root
     tracked = run(["git", "-C", str(root), "ls-files"])[1].splitlines() if is_git else []
     known = set()
     for f in tracked:
@@ -659,7 +661,7 @@ def lint_agents(repo="."):
         stripped = _strip_fences(raw)
         for m in re.finditer(r"`([^`\s]+)`", stripped):
             tok = m.group(1)
-            if "/" not in tok or re.search(r"^(?:/|\./|https?:|-|~)|[*<>{}$|:@#?=\[\]]|\.\.\.|X\.Y", tok):
+            if "/" not in tok or re.search(r"^(?:/|\./|https?:|-|~)|[*<>{}$|:@#?=\[\]]|\.\.\.|X\.Y|YYYY|NNN", tok):
                 continue
             p = tok.rstrip("/")
             if "/" not in p:
@@ -667,7 +669,7 @@ def lint_agents(repo="."):
             first, last = p.split("/", 1)[0], p.rsplit("/", 1)[-1]
             if not ("." in last or p.startswith(".") or first in root_entries or (doc.parent / first).is_dir()):
                 continue
-            bases = [root, doc.parent, *(sub for sub in root.iterdir() if sub.is_dir() and sub.name not in SKIP_DIRS)]
+            bases = [root, main, doc.parent, *(sub for sub in root.iterdir() if sub.is_dir() and sub.name not in SKIP_DIRS)]
             if any((b / p).exists() for b in bases) or p in known:
                 continue
             missing.setdefault(p, set()).add(rel_doc)
