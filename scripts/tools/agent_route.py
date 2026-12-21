@@ -867,6 +867,8 @@ def merge_protection(current, ours):
     return out
 
 def main(argv=None):
+    if hasattr(sys.stdout, "reconfigure"):  # a cp1252 console cannot print the arrows in doctor and route lines
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = p.add_subparsers(dest="cmd", required=True)
     d = sub.add_parser("doctor")
