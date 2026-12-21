@@ -141,7 +141,8 @@ def pick(reg, harness, tier, effort, egress, prefer=(), environ=os.environ):
             model, eff = model_for(reg, p, tier, effort)
             cmd = h.get("launch")
             launch = cmd.format(provider=p, model=model, effort=eff) if cmd else None
-            return {"provider": p, "model": model, "effort": eff, "launch": launch}
+            return {"provider": p, "model": model, "effort": eff, "launch": launch,
+                    **{k: h[k] for k in ("brief_prefix", "fallback") if k in h}}
     sys.exit(f"no provider for {tier}/{effort} on {harness} ({egress} code): " + "; ".join(why or [f"none of {h['providers']} in your local.yaml"]))
 
 def delegable(reg, tags, files, egress):
@@ -1058,6 +1059,9 @@ def main(argv=None):
         print(f"{res['tier']}/{res['effort']} → {res['model']} via {res['provider']} on {harness} ({egress}){' · pinned' if res['pin'] else ''}")
         if res["launch"]:
             print(f"launch: {res['launch']}")
+        for k in ("brief_prefix", "fallback"):
+            if k in res:
+                print(f"{k.replace('_', ' ')}: {res[k]}")
         print(f"escalate to: {res['next'] or 'owner'}")
         if res["delegate"]:
             d = reg["delegation"]

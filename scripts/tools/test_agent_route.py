@@ -6,6 +6,7 @@
 
 Run: uv run scripts/tools/test_agent_route.py
 """
+import os
 import re
 import sys
 import tempfile
@@ -64,6 +65,24 @@ def test_pick_per_harness():
     assert ar.pick(REG, "claude-ai", "fast", "low", "personal", environ={})["launch"] is None
     # a routed agy implementation runs headless: it edits, the orchestrating session runs commands
     assert ar.pick(REG, "agy", "default", "medium", "open", environ={})["launch"].startswith("agy -p ")
+
+def test_agy_route_prints_headless_prefix_and_fallback():
+    # agy 1.6.1 has no search tool: a denied shell call ends the run with empty output (2026-12-21)
+    import contextlib
+    import io
+    out, local, os.environ["AGENT_KIT_NO_LOG"] = io.StringIO(), ar.LOCAL, "1"
+    try:
+        ar.LOCAL = Path(tempfile.gettempdir(), "no-agent-kit-local.yaml")
+        with contextlib.redirect_stdout(out):
+            ar.main(["route", "--type", "feature", "--harness", "agy", "--egress", "open"])
+    finally:
+        ar.LOCAL = local
+        del os.environ["AGENT_KIT_NO_LOG"]
+    lines = out.getvalue().splitlines()
+    assert lines[1].startswith('launch: agy -p "<brief>" ') and "--mode accept-edits" in lines[1], lines
+    assert lines[2].startswith("brief prefix: Headless run with no shell") and "<files>" in lines[2], lines
+    assert lines[3].startswith("fallback: response empty with denied_actions") and "implement on Claude" in lines[3], lines
+    assert "brief_prefix" not in ar.pick(REG, "claude-code", "default", "medium", "private", environ={})
 
 def test_egress_refuses_retaining_providers():
     assert ar.pick(REG, "agy", "fast", "low", "open", environ={})["model"] == "gemini-4-neon-low"

@@ -125,7 +125,9 @@ harnesses:               # where the agent runs. Env markers win over binaries; 
     detect: {bin: [agy]}
     rules: GEMINI.md
     providers: [antigravity]
-    launch: 'agy -p "<brief>" --model {model} --mode accept-edits --output-format json --print-timeout 0'  # headless: edits only; commands come back in denied_actions, the orchestrator runs them and resumes with --conversation <id>
+    launch: 'agy -p "<brief>" --model {model} --mode accept-edits --output-format json --print-timeout 0'  # headless: edits only; the orchestrator runs commands and searches and resumes with --conversation <id>
+    brief_prefix: "Headless run with no shell: any shell command is denied and ends your turn with no output. Use only read_file, write_file and edit_file; read large files in ranges. You cannot list or search; the files you may need are: <files>. If you need a search, stop and write the exact search; the caller replies with the result. Do not run tests or checks: end with the commands to run; the caller replies with their results. Task: "
+    fallback: "response empty with denied_actions: resume once with --conversation <id> saying the command was denied and to use file tools or ask for the search; empty again, or no new diff after 3 resumes: implement on Claude"
     tested: "1.6.1"
   opencode:
     detect: {bin: [opencode]}
