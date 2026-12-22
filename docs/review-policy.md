@@ -27,6 +27,7 @@ description: Agent kit review policy. Who reviews agent work and on which model,
 - Tests that would fail if the change were wrong, at the repo's public seams, with expected values from an independent source.
 - Secrets, credentials and personal data: none added anywhere.
 - Scope: nothing beyond what was asked; unrelated problems are reported, not fixed in passing.
+- Interfaces: a change a person will see or use is also scored on the rubric of [UI quality](ui-quality.md), from screenshots and the real page, with evidence for every score under 3.
 
 ## Findings
 

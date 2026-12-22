@@ -39,6 +39,7 @@ Single-file `uv`/Python checks shipped alongside the gate:
 - **`pr_links.py`**: enforces Conventional Commit PR titles, linked issues, and blocks any `Follow-ups` / `Not fixed here` heading missing an issue reference.
 - **`stale.py`**: read-only session-start/gate/weekly sweep flagging conflicting or aged PRs, due-soon issues, stale handoff blocks, unfiled merged follow-ups, and open owner checklist rows.
 - **`flaky.py`**: records Playwright and Vitest retry-passes into a shared `<git-common-dir>/flaky.log` ledger across worktrees and warns once a test reaches 3 flakes.
+- **`ui_floor.py`**: opens the pages of `.agents/ui.yaml` in a real browser at 375 and 1280 px, in light and dark, and fails on a new sideways scroll, accessibility violation (axe-core), console error, outside request, missing `h1` or `main`, or node budget overrun; known failures live in a baseline that can only shrink (see [UI quality](ui-quality.md)). Tested by `test_ui_floor.py`.
 - **`hotspots.py`**: joins complexity JSON with coverage JSON into a top-10 CRAP ranking (`complexity^2 * (1 - cov)^3 + complexity`).
 
 ## In CI
