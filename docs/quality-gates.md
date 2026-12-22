@@ -1,10 +1,10 @@
 ---
 type: doc
-description: Agent kit quality gates. Checks in two places, heavy on the developer's machine and essential in CI, with a per-commit receipt so CI skips what passed locally; areas, the pre-push hook, the CI workflow, release and deep runs, branch protection and the trust model.
+description: Agent kit quality gates. Checks in two places, heavy on the developer's machine and essential in CI, with a per-commit receipt that the seeded CI workflow reads to skip what passed locally; areas, the pre-push hook, the CI workflow, release and deep runs, branch protection and the trust model.
 ---
 # Quality gates
 
-> Checks run in two places. Heavy work runs on the developer's machine before a push, where it costs nothing; CI runs the essential checks on every ready PR and repeats only the heavy work the machine did not prove. The gate is `.agents/gate.py`, added by `agent-route adopt --gate` (see [Project kit](project-kit.md)). A repo that already has its own local gate keeps it.
+> Checks run in two places. Heavy work runs on the developer's machine before a push, where it costs nothing; CI runs the essential checks on every ready PR and repeats only the heavy work the machine did not prove. The gate is `.agents/gate.py`, added by `agent-route adopt --gate` (see [Project kit](project-kit.md)). A repo that already has its own local gate keeps it. A repo whose own CI runs the whole suite on every PR can keep that too: such CI does not read the receipt, and the gate then only catches failures before the push.
 
 ## Levels
 
@@ -24,12 +24,12 @@ An area is a set of paths and the commands that prove them. `checks.heavy` is th
 
 1. checks the free-disk floor (`GATE_MIN_FREE_GB`, default `5`) and acquires a per-clone lock (`GATE_LOCK_WAIT`, taking over dead PID locks);
 2. runs the essential checks;
-3. checks each area the branch touches against `base` (every area when the base is unknown, and on `release/*` branches; lockfile-only changes filter via optional `dep_files` + `package` + `affected_cmd`);
-4. skips areas already passed on `HEAD` or carried over from an ancestor receipt when the delta since that commit didn't touch them;
+3. checks each area the branch touches against `base` (every area when the base is unknown, when git cannot list the changed files or lists none, and on `release/*` branches; no area when `HEAD` is already in the base, as in an up-to-date push or a branch delete; a moved file touches the area it left and the area it entered; lockfile-only changes filter via optional `dep_files` + `package` + `affected_cmd`);
+4. skips areas already passed on `HEAD` or carried over from an ancestor receipt when the delta since that commit didn't touch them (nothing is carried when git cannot list that delta or lists no file);
 5. marks any area whose `requires:` precheck fails locally as `PARTIAL` (never enters the receipt, so CI still runs it);
 6. prints `PASS`, `PARTIAL`, `FAIL` or `SKIP (reason)` per area and blocks the push on any failure.
 
-A full run on a clean tree whose commit did not change during the run writes a **receipt**: the commit and the areas that passed. After the push, the hook posts it in the background as the commit status `agent-kit/gate` (`passed: api heavy`). `git push --no-verify` skips the gate: no receipt, so CI runs everything the branch touches.
+A full run on a clean tree whose commit did not change during the run writes a **receipt**: the commit and the areas that passed. After the push, the hook posts it in the background as the commit status `agent-kit/gate` (`passed: api heavy`). `git push --no-verify` skips the gate: no receipt, so the seeded CI workflow runs everything the branch touches.
 
 ## Optional kit helpers
 
@@ -47,7 +47,7 @@ Single-file `uv`/Python checks shipped alongside the gate:
 `.github/workflows/agent-kit.yml`, seeded once and then the repo's own:
 
 - skips draft PRs;
-- `plan` lists the touched areas and removes the ones the head commit's receipt covers (it waits briefly for the status, since the hook posts it just after the push);
+- `plan` lists the touched areas and removes the ones the head commit's receipt covers (it waits briefly for the status, since the hook posts it just after the push); when git cannot list the changed files (a base commit gone after a force-push) or lists none, every area counts as touched;
 - `essential` always runs; each remaining area runs as its own job;
 - `release/*` PRs ignore the receipt and run every touched area;
 - `deep` runs only by manual dispatch;
@@ -55,7 +55,7 @@ Single-file `uv`/Python checks shipped alongside the gate:
 
 ## Branch protection
 
-`agent-route protect --repo .` shows a CODEOWNERS seed and the base branch's protection: pull requests only, one code-owner approval, stale approvals dismissed, conversations resolved, no force pushes or deletions, and the `essential` job required when the repo has the gate workflow. Admins are not enforced, so a sole maintainer can still merge. A branch that is already protected keeps everything it requires; `protect` only adds. `--apply` writes CODEOWNERS and sets the protection. Private repos on GitHub's free plan have no branch protection; there the local gate and CODEOWNERS are what applies.
+`agent-route protect --repo .` shows a CODEOWNERS seed and the base branch's protection: pull requests only, one code-owner approval, stale approvals dismissed, conversations resolved, no force pushes or deletions, and the gate workflow's `essential` job required only while it is certain to report: the workflow starts on every pull request (no `paths` or `branches` filter at all, and `types` that include `opened` and `synchronize`) and the job reports under its own name (no matrix, no reusable workflow). A repo that moved its PR checks to a workflow of its own gets no required check from the kit, so no PR waits on a check that never reports. Admins are not enforced, so a sole maintainer can still merge. A branch that is already protected keeps everything it requires; `protect` only adds, so a required check that no workflow reports any more is removed by hand in the branch settings (`protect` warns when the branch requires `essential` and the gate workflow is not certain to report it; another workflow of the repo may report a check of that name). `--apply` writes CODEOWNERS and sets the protection. Private repos on GitHub's free plan have no branch protection; there the local gate and CODEOWNERS are what applies.
 
 ## Trust
 

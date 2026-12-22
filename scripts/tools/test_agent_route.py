@@ -327,9 +327,9 @@ def test_protect_payload_and_codeowners():
         assert p["required_status_checks"] is None and p["enforce_admins"] is False
         assert p["required_pull_request_reviews"]["require_code_owner_reviews"] is True
         assert p["allow_force_pushes"] is False and p["allow_deletions"] is False
-        ar.write(Path(tmp, ar.CI_PATH), "x\n")
+        ar.write(Path(tmp, ar.CI_PATH), ar.read(ar.KIT_CI))
         assert ar.protection(tmp)["required_status_checks"] == {"strict": False, "contexts": ["essential"]}
-    current = {"required_status_checks": {"strict": True, "contexts": ["test", "web"]},
+    current ={"required_status_checks": {"strict": True, "contexts": ["test", "web"]},
                "required_pull_request_reviews": {"required_approving_review_count": 2, "dismiss_stale_reviews": False},
                "enforce_admins": {"enabled": True}, "required_linear_history": {"enabled": True},
                "restrictions": {"users": [{"login": "u"}], "teams": [], "apps": []}}
@@ -341,6 +341,59 @@ def test_protect_payload_and_codeowners():
     assert m["enforce_admins"] is True and m["required_linear_history"] is True and m["restrictions"]["users"] == ["u"]
     assert ar.merge_protection(None, ours) == ours
     assert ar.codeowners_seed(["@a", "@b/team"]).splitlines()[2:] == ["* @a @b/team", ".agents/ @a @b/team", ".github/ @a @b/team"]
+
+def test_protect_requires_only_a_check_the_workflow_reports_on_pull_requests():
+    job = "    runs-on: ubuntu-latest\n    steps: [{run: python3 .agents/gate.py ci essential}]\n"
+    cases = {
+        "on:\n  workflow_dispatch:\njobs:\n  deep:\n" + job: None,  # the repo's own workflow runs its PR checks
+        "on:\n  workflow_dispatch:\njobs:\n  essential:\n" + job: None,  # never starts on a pull request
+        "on: [push, pull_request_target]\njobs:\n  essential:\n" + job: None,
+        "on: pull_request\njobs:\n  essential:\n" + job: ["essential"],
+        "on: [push, pull_request]\njobs:\n  essential:\n    name: Essential checks\n" + job: ["Essential checks"],
+        "not a workflow\n": None,
+        # a filter can keep the workflow from starting, and GitHub then leaves a required check pending
+        "on:\n  pull_request:\n    paths: [src/**]\njobs:\n  essential:\n" + job: None,
+        "on:\n  pull_request:\n    branches: [dev]\njobs:\n  essential:\n" + job: None,
+        "on:\n  pull_request:\n    types: [closed]\njobs:\n  essential:\n" + job: None,
+        "on:\n  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\njobs:\n  essential:\n" + job: ["essential"],
+        # these jobs report under another name than their id
+        "on: pull_request\njobs:\n  essential:\n    strategy: {matrix: {py: ['3.12']}}\n" + job: None,
+        "on: pull_request\njobs:\n  essential:\n    uses: ./.github/workflows/checks.yml\n": None,
+        "on: pull_request\njobs:\n  essential:\n    name: Essential ${{ github.ref }}\n" + job: None,
+        "on: pull_request\njobs:\n  essential:\n    name: 12\n" + job: ["12"],
+        "on: 5\njobs: [essential]\n": None,  # valid YAML, not a workflow
+    }
+    for text, contexts in cases.items():
+        with tempfile.TemporaryDirectory() as tmp:
+            ar.write(Path(tmp, ar.CI_PATH), text)
+            got = ar.protection(tmp)["required_status_checks"]
+            assert got == (contexts and {"strict": False, "contexts": contexts}), (text, got)
+
+def test_protect_says_what_it_knows_about_a_required_essential_check():
+    dispatch_only = "on:\n  workflow_dispatch:\njobs:\n  deep:\n    runs-on: ubuntu-latest\n    steps: [{run: python3 .agents/gate.py ci deep}]\n"
+
+    def protect_output(workflow, required):
+        view = {"nameWithOwner": "o/r", "defaultBranchRef": {"name": "main"}, "visibility": "PUBLIC"}
+        current = {"required_status_checks": {"strict": False, "contexts": required}}
+        real, out = ar.run, io.StringIO()
+        ar.run = lambda cmd, timeout=30: (0, ar.json.dumps(view if cmd[1:3] == ["repo", "view"] else current))
+        try:
+            with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(out):
+                if workflow:
+                    ar.write(Path(tmp, ar.CI_PATH), workflow)
+                assert ar.main(["protect", "--repo", tmp, "--github", "o/r", "--owners", "@a"]) == 0
+        finally:
+            ar.run = real
+        return [line for line in out.getvalue().splitlines() if ar.CI_PATH in line]
+
+    filtered = "on:\n  pull_request:\n    branches: [main]\njobs:\n  essential:\n    runs-on: ubuntu-latest\n    steps: [{run: 'true'}]\n"
+    for workflow in (dispatch_only, filtered):  # the second one does report on every pull request into main
+        stale = protect_output(workflow, ["essential"])
+        assert len(stale) == 1 and stale[0].startswith("[warn]") and "If neither this workflow nor another one reports it" in stale[0], stale
+    assert protect_output(None, ["essential"]) == [], "no gate workflow: the repo's own workflow reports the check"
+    assert protect_output(ar.read(ar.KIT_CI), ["essential"]) == []
+    quiet = protect_output(dispatch_only, [])
+    assert len(quiet) == 1 and quiet[0].startswith("[note]"), quiet
 
 def test_adopt_keeps_the_repos_egress():
     with tempfile.TemporaryDirectory() as tmp:

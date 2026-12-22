@@ -161,6 +161,53 @@ def test_plan_without_receipt_runs_every_touched_area_and_with_one_skips():
         g.plan({**env, "GITHUB_OUTPUT": str(out)}, statuses=partial, root=work)
         assert out.read_text(encoding="utf-8") == 'areas=["api"]\n'
 
+EVERY = ["heavy", "api", "web"]
+
+def test_unreadable_or_empty_diff_runs_every_area():
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        work = repo(tmp)
+        head = g.git("rev-parse", "HEAD", cwd=work)
+        env = {"HEAD_SHA": head, "HEAD_REF": "feat"}
+        assert g.plan({**env, "BASE_SHA": "0" * 40}, statuses=[], root=work) == EVERY, "a base git cannot read (force-push)"
+        assert g.plan({**env, "BASE_SHA": head}, statuses=[], root=work) == EVERY, "a PR that changes no file"
+        assert g.run(work) == 0
+        receipt = g.read_receipt(work)
+        assert receipt == {"sha": head, "areas": ["api", "heavy"]}
+        sh("git", "commit", "-q", "--allow-empty", "-m", "empty", cwd=work)
+        start = g.git("rev-parse", "HEAD", cwd=work)
+        assert g.carried_areas(receipt, start, g.areas(g.config(work)), False, work) == (set(), ""), "no file list, nothing carried"
+        sh("git", "update-ref", "refs/remotes/origin/main", head, cwd=work)
+        assert g.changed_files(g.config(work), work) == (None, head), "an empty commit on top of the base"
+        sh("git", "update-ref", "refs/remotes/origin/main", "HEAD", cwd=work)
+        assert g.changed_files(g.config(work), work) == ([], start), "HEAD is already in the base: nothing new to check"
+
+def test_moved_file_touches_the_area_it_left():
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        work = repo(tmp)
+        base = g.git("rev-parse", "HEAD", cwd=work)
+        sh("git", "update-ref", "refs/remotes/origin/main", "HEAD", cwd=work)  # api/a.py is now in the base
+        (work / "web").mkdir()
+        sh("git", "mv", "api/a.py", "web/a.py", cwd=work)
+        sh("git", "commit", "-qm", "move a.py", cwd=work)
+        head = g.git("rev-parse", "HEAD", cwd=work)
+        cfg = g.config(work)
+        assert g.changed_files(cfg, work) == (["api/a.py", "web/a.py"], base)
+        assert g.plan({"BASE_SHA": base, "HEAD_SHA": head, "HEAD_REF": "feat"}, statuses=[], root=work) == EVERY
+        old = {"sha": base, "areas": ["api", "heavy", "web"]}
+        assert g.carried_areas(old, head, g.areas(cfg), False, work) == (set(), ""), "api lost a file: its pass is not carried"
+
+def test_non_ascii_path_touches_its_area():
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        work = repo(tmp)
+        base = g.git("rev-parse", "HEAD", cwd=work)
+        sh("git", "update-ref", "refs/remotes/origin/main", "HEAD", cwd=work)
+        (work / "api" / "ação.py").write_text("x = 2\n", encoding="utf-8")
+        sh("git", "add", "-A", cwd=work)
+        sh("git", "commit", "-qm", "accented name", cwd=work)
+        assert g.changed_files(g.config(work), work) == (["api/ação.py"], base), "git quotes such a path unless asked not to"
+        env = {"BASE_SHA": base, "HEAD_SHA": g.git("rev-parse", "HEAD", cwd=work), "HEAD_REF": "feat"}
+        assert g.plan(env, statuses=[], root=work) == ["heavy", "api"]
+
 def test_ci_runs_setup_level_and_area():
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         work = repo(tmp)

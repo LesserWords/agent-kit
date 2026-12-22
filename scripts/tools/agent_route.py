@@ -859,12 +859,37 @@ def codeowners_seed(owners):
             "# Agent settings and CI change how every agent and check here behaves.\n"
             f"* {' '.join(owners)}\n.agents/ {' '.join(owners)}\n.github/ {' '.join(owners)}\n")
 
+def gate_contexts(repo_root):
+    """Status contexts the gate workflow reports on every pull request: its `essential` job, only while
+    that is certain. The workflow is the repo's own after the seed, and GitHub leaves a required check
+    pending for ever when nothing reports it, so any doubt means none: no `pull_request` trigger or one
+    with a paths, branches or types filter that can keep the workflow from starting, no such job, or a
+    job that reports under another name (a matrix, a reusable workflow, an expression in `name:`)."""
+    try:
+        wf = load_yaml(Path(repo_root, CI_PATH))
+    except yaml.YAMLError:
+        return []
+    if not isinstance(wf, dict):
+        return []
+    on = wf.get("on", wf.get(True))  # YAML 1.1 reads a bare `on` key as true
+    on = {on: None} if isinstance(on, str) else {str(k): None for k in on} if isinstance(on, list) else on
+    jobs = wf.get("jobs")
+    job = jobs.get("essential") if isinstance(jobs, dict) else None
+    if not isinstance(on, dict) or "pull_request" not in on or not isinstance(job, dict):
+        return []
+    pr = on["pull_request"] if isinstance(on["pull_request"], dict) else {}
+    name = str(job.get("name") or "essential")
+    if {"paths", "paths-ignore", "branches", "branches-ignore"} & set(pr) or {"strategy", "uses"} & set(job) or "${{" in name:
+        return []
+    return [name] if {"opened", "synchronize"} <= set(pr.get("types") or ["opened", "synchronize"]) else []
+
 def protection(repo_root, reviews=1):
     """Branch protection for the base branch: PRs only, code-owner review, no force pushes or deletions.
-    With the kit's gate workflow, its `essential` job is a required check. Admins are not enforced, so a
-    sole maintainer can still merge (gh pr merge --admin) until a second reviewer joins."""
-    gate = Path(repo_root, CI_PATH).is_file()
-    return {"required_status_checks": {"strict": False, "contexts": ["essential"]} if gate else None,
+    The gate workflow's `essential` job is a required check while the workflow has it (gate_contexts).
+    Admins are not enforced, so a sole maintainer can still merge (gh pr merge --admin) until a second
+    reviewer joins."""
+    gate = gate_contexts(repo_root)
+    return {"required_status_checks": {"strict": False, "contexts": gate} if gate else None,
             "enforce_admins": False,
             "required_pull_request_reviews": {"required_approving_review_count": reviews,
                                               "require_code_owner_reviews": True, "dismiss_stale_reviews": True},
@@ -996,6 +1021,14 @@ def main(argv=None):
         current = json.loads(current) if code == 0 else None
         want = merge_protection(current, protection(a.repo))
         body = json.dumps(want)
+        required_now = ((current or {}).get("required_status_checks") or {}).get("contexts") or []
+        if Path(a.repo, CI_PATH).is_file() and "essential" not in gate_contexts(a.repo):
+            if "essential" in required_now:
+                say("warn", CI_PATH, "the branch requires `essential`, and the kit cannot tell from this workflow that it reports on every "
+                    "pull request. If neither this workflow nor another one reports it on every pull request into this branch, remove it "
+                    "in the branch settings (protect only adds), or pull requests wait on it for ever")
+            elif not gate_contexts(a.repo):
+                say("note", CI_PATH, "not certain to report an `essential` job on every pull request: the kit requires no check for it")
         say("note", f"{name}@{branch}", "protected now: --apply keeps what it requires and adds the kit's rules" if current else "not protected now")
         if not a.apply:
             print(f"gh api -X PUT repos/{name}/branches/{branch}/protection --input - <<'EOF'\n{json.dumps(want, indent=2)}\nEOF")
@@ -1007,7 +1040,7 @@ def main(argv=None):
             plan_limit = "Upgrade to GitHub Pro" in r.stdout + r.stderr or "403" in r.stderr
             sys.exit(f"protection not set ({info['visibility'].lower()} repo): " + (
                 "this plan has no branch protection for private repos; the local gate and CODEOWNERS still apply" if plan_limit else r.stderr.strip()))
-        say("ok", f"{name}@{branch}", "protected: PRs only, code-owner review, no force pushes" + (", essential check required" if Path(a.repo, CI_PATH).is_file() else ""))
+        say("ok", f"{name}@{branch}", "protected: PRs only, code-owner review, no force pushes" + "".join(f", {c} check required" for c in gate_contexts(a.repo)))
         return 0
     if a.cmd == "check":
         return run_checks(a.repo, a.level)

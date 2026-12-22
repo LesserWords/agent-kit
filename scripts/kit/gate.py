@@ -3,7 +3,9 @@
 # dependencies = ["pyyaml>=6.0"]
 # ///
 """agent-kit gate: heavy checks on this machine before a push, essential checks in CI, and a receipt
-so CI does not run again what already passed here. Kit-owned (`agent-route adopt --gate`); settings
+of what passed here. CI that plans its jobs with `gate.py plan` (the seeded workflow) does not run again
+the areas the receipt covers; CI that runs the whole suite on every PR does not read the receipt, and
+the gate then only catches failures before the push. Kit-owned (`agent-route adopt --gate`); settings
 live in .agents/project.yaml:
 
   base: main                      # branch PRs target; changed files are counted against it
@@ -12,7 +14,7 @@ live in .agents/project.yaml:
     essential: [...]              # CI on every ready PR; also first in every local run
     heavy: [...]                  # one area, "heavy", that every change touches
     deep: [...]                   # manual CI dispatch only
-  areas:                          # optional: split the heavy work by path; CI skips the ones the receipt covers
+  areas:                          # optional: split the heavy work by path; `gate.py plan` skips the ones the receipt covers
     api: {paths: ["api/**"], run: ["make test-api"], ci: ["make test-api"],
           fast: ["make test-unit"], requires: "pg_isready -q", dep_files: ["uv.lock"], package: "api"}
     review: {paths: ["**"], run: ["<local review command>"], ci: []}
@@ -22,6 +24,7 @@ live in .agents/project.yaml:
   gate.py run [--all] [--fast] [--plan]   before a push: essential, then each touched area; writes receipt
   gate.py post <sha>                      pre-push, background: posts receipt as commit status `agent-kit/gate`
   gate.py plan                            CI: touched areas minus covered ones, as JSON in $GITHUB_OUTPUT `areas`
+                                          (every area when git cannot list the changed files, or lists none)
   gate.py ci <name>                       CI: setup, then `essential`, `deep` or one area's commands
   gate.py install-hook                    adds the pre-push hook (asks you to edit an existing one instead)
 
@@ -43,8 +46,9 @@ import yaml
 
 CONTEXT = "agent-kit/gate"
 HOOK = """#!/bin/sh
-# agent-kit gate (.agents/gate.py): heavy checks before the push; the receipt lets CI skip what passed here.
-# Bypass: git push --no-verify (no receipt, so CI runs every touched area).
+# agent-kit gate (.agents/gate.py): heavy checks before the push, then a receipt of what passed here.
+# CI that plans with `gate.py plan` skips the areas the receipt covers; CI that runs everything ignores it.
+# Bypass: git push --no-verify (no receipt, so a CI that plans with the gate runs every touched area).
 if command -v uv >/dev/null 2>&1; then gate="uv run --quiet .agents/gate.py"
 elif command -v python3 >/dev/null 2>&1; then gate="python3 .agents/gate.py"; else gate="python .agents/gate.py"; fi
 mode=""; shas=""
@@ -60,6 +64,19 @@ exit 0
 
 def git(*args, cwd="."):
     return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8").stdout.strip()
+
+def diff_names(*revs, cwd="."):
+    """Paths that differ between revs, a moved file under both its paths. None when git fails or lists
+    nothing (a base that is gone after a force-push, a commit with no change): no area is skipped on that.
+    `-z` because git otherwise quotes a path with non-ASCII characters, and a quoted path matches no glob."""
+    r = subprocess.run(["git", "diff", "--name-only", "--no-renames", "-z", *revs], cwd=cwd, capture_output=True,
+                       text=True, encoding="utf-8", errors="surrogateescape")
+    names = [n for n in r.stdout.split("\0") if n]
+    if r.returncode == 0 and names:
+        return names
+    why = (r.stderr.strip().splitlines() or ["failed"])[-1] if r.returncode else "no changed file"
+    print(f"[gate] git diff {' '.join(revs)}: {why}; no area is skipped on it")
+    return None
 
 def config(root="."):
     path = Path(root, ".agents", "project.yaml")
@@ -142,7 +159,9 @@ def carried_areas(old, start, all_areas, dirty, root="."):
     anc = subprocess.run(["git", "merge-base", "--is-ancestor", old_sha, start], cwd=root, capture_output=True)
     if anc.returncode != 0:
         return set(), ""
-    delta = git("diff", "--name-only", old_sha, start, cwd=root).splitlines()
+    delta = diff_names(old_sha, start, cwd=root)
+    if delta is None:
+        return set(), ""
     re_touched = set(touched(all_areas, delta))
     kept = old_areas - re_touched
     return (kept, f"carried from {old_sha[:8]}") if kept else (set(), "")
@@ -247,9 +266,13 @@ def _base_merge_base(cfg, root="."):
     return git("merge-base", f"origin/{base}", "HEAD", cwd=root) if base else ""
 
 def changed_files(cfg, root="."):
-    """(files_or_None, merge_base): None when base is unknown (then every area runs)."""
+    """(files_or_None, merge_base): None when the base is unknown or git lists no file (then every area runs).
+    A HEAD that is already in the base has nothing new to check: an up-to-date push or a branch delete
+    runs no area."""
     mb = _base_merge_base(cfg, root)
-    return (git("diff", "--name-only", mb, "HEAD", cwd=root).splitlines() if mb else None), mb
+    if mb and mb == git("rev-parse", "HEAD", cwd=root):
+        return [], mb
+    return (diff_names(mb, "HEAD", cwd=root) if mb else None), mb
 
 def run(root=".", every=False, fast=False, dry_plan=False):
     cfg, start = config(root), git("rev-parse", "HEAD", cwd=root)
@@ -351,7 +374,7 @@ def plan(environ=os.environ, statuses=None, root="."):
     release = environ.get("HEAD_REF", "").startswith("release/")
     cfg = config(root)
     all_areas = areas(cfg)
-    changed = git("diff", "--name-only", f"{base}...{head}", cwd=root).splitlines()
+    changed = diff_names(f"{base}...{head}", cwd=root)
     todo, _ = resolve_todo(cfg, all_areas, changed, base, root)
     if statuses is None and not release:
         for _ in range(int(environ.get("RECEIPT_WAIT", "60")) // 10 + 1):  # the hook posts just after the push
