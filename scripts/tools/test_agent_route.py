@@ -6,8 +6,11 @@
 
 Run: uv run scripts/tools/test_agent_route.py
 """
+import contextlib
+import io
 import os
 import re
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -49,7 +52,7 @@ def exits(fn, *args):
     raise AssertionError(f"{fn.__name__}{args} must exit")
 
 def test_models_per_provider():
-    assert ar.model_for(REG, "anthropic", "default", "medium") == ("claude-sonnet-5-5", "medium")
+    assert ar.model_for(REG, "anthropic", "default", "medium") == ("claude-sonnet-5-6", "medium")
     assert ar.model_for(REG, "antigravity", "heavy", "xhigh") == ("claude-opus-5-5-high", "high")  # clamped
     assert ar.model_for(REG, "openrouter", "fast", "max") == ("anthropic/claude-haiku-5.5", "high")
     assert ar.model_for(REG, "local", "fast", "low") == ("qwen3.5:latest", "low")
@@ -58,10 +61,10 @@ KEYS = {"ANTHROPIC_API_KEY": "x", "OPENROUTER_API_KEY": "x"}
 
 def test_pick_per_harness():
     assert ar.pick(REG, "claude-code", "heavy", "high", "private", environ={}) == {
-        "provider": "anthropic", "model": "claude-opus-5-5", "effort": "high",
-        "launch": "claude --model claude-opus-5-5 --effort high"}
+        "provider": "anthropic", "model": "claude-opus-5-6", "effort": "high",
+        "launch": "claude --model claude-opus-5-6 --effort high"}
     assert ar.pick(REG, "opencode", "default", "medium", "private", environ=KEYS)["launch"] == (
-        "opencode run -m openrouter/anthropic/claude-sonnet-5.5 --variant medium")
+        "opencode run -m openrouter/anthropic/claude-sonnet-5.6 --variant medium")
     assert ar.pick(REG, "claude-ai", "fast", "low", "personal", environ={})["launch"] is None
     # a routed agy implementation runs headless: it edits, the orchestrating session runs commands
     assert ar.pick(REG, "agy", "default", "medium", "open", environ={})["launch"].startswith("agy -p ")
@@ -203,13 +206,13 @@ def test_agent_drift_from_repo_files():
         agents = Path(tmp, ".claude", "agents")
         agents.mkdir(parents=True)
         agents.joinpath("a.md").write_text("---\nname: reader\nmodel: haiku\n---\nbody model: opus\n", encoding="utf-8")
-        agents.joinpath("b.md").write_text("---\nname: implementer\nmodel: claude-opus-5-5\n---\n", encoding="utf-8")
+        agents.joinpath("b.md").write_text("---\nname: implementer\nmodel: claude-opus-5-6\n---\n", encoding="utf-8")
         agents.joinpath("c.md").write_text("---\nname: newbie\nmodel: sonnet\n---\n", encoding="utf-8")
         agents.joinpath("d.md").write_text("---\nname: entity-x\n---\n", encoding="utf-8")
         models = ar.agent_models(tmp)
-    assert models == {"reader": "haiku", "implementer": "claude-opus-5-5", "newbie": "sonnet"}
+    assert models == {"reader": "haiku", "implementer": "claude-opus-5-6", "newbie": "sonnet"}
     assert ar.agent_drift(REG, models) == [
-        "implementer: model claude-opus-5-5 (heavy), registry default",
+        "implementer: model claude-opus-5-6 (heavy), registry default",
         "newbie: not in the registry's agents list",
     ]
 
@@ -430,6 +433,30 @@ def test_lint_agents_resolves_against_main_checkout_in_a_worktree():
         fails, _, _ = ar.lint_agents(wt)
         assert not any("Sibling" in f or "sync.log" in f for f in fails), fails
         assert any("../Nope/x.md" in f for f in fails), fails
+
+def test_doctor_reads_the_shared_git_config_from_a_worktree():
+    saved = {k: os.environ.pop(k) for k in list(os.environ) if k.startswith("GIT_")}  # a hook's GIT_DIR would hit the real repo
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            main, wt = Path(tmp, "main"), Path(tmp, "wt")
+            git = lambda *a: subprocess.run(["git", *a], check=True, capture_output=True)  # noqa: E731
+            git("init", "-q", str(main))
+            git("-C", str(main), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "--no-verify", "-m", "i")
+            git("-C", str(main), "worktree", "add", "-q", str(wt))
+            config = (main / ".git" / "config").resolve()
+            assert ar.shared_git_config(wt) == config and ar.shared_git_config(main) == config
+            assert ar.git_config_problems(config) == []
+            git("config", "--file", str(config), "core.bare", "true")
+            git("config", "--file", str(config), "core.worktree", "elsewhere")
+            before = config.read_bytes()
+            assert ar.git_config_problems(ar.shared_git_config(wt)) == ["core.bare = true", "core.worktree = elsewhere"]
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                ar.doctor(REG, str(wt))
+            assert "[warn] shared git config:" in out.getvalue(), out.getvalue()
+            assert config.read_bytes() == before
+    finally:
+        os.environ.update(saved)
 
 def test_check_hygiene_finds_paths_uris_secrets_and_tokens():
     with tempfile.TemporaryDirectory() as tmp:

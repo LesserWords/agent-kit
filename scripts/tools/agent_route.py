@@ -455,6 +455,27 @@ def say(level, name, detail):
         level, detail = "accepted", f"{detail} (risk accepted in local.yaml)"
     print(f"[{level}] {name}: {detail}")
 
+def shared_git_config(repo):
+    """The main checkout's `.git/config` behind `repo` (main checkout or linked worktree), or None.
+    Found through the files, not by asking git: a bad core.bare or core.worktree is what is being looked for."""
+    root = Path(repo).resolve()
+    git = next((d / ".git" for d in (root, *root.parents) if (d / ".git").exists()), None)
+    if git and git.is_file():  # a linked worktree: `gitdir:` points at .git/worktrees/<name>, `commondir` back up
+        git = (git.parent / read(git).partition("gitdir:")[2].strip()).resolve()
+        if (git / "commondir").is_file():
+            git = (git / read(git / "commondir").strip()).resolve()
+    # a submodule's config (.git/modules/<name>) sets core.worktree on purpose; only a main checkout's counts
+    return git / "config" if git and git.name == ".git" and (git / "config").is_file() else None
+
+def git_config_problems(config):
+    """Settings in a shared config that break every worktree of the repo. Only reads."""
+    code, out = run(["git", "config", "--file", str(config), "--list"])
+    if code:
+        return [f"could not be read: {out.strip()}"]
+    values = dict(line.partition("=")[::2] for line in out.splitlines())
+    bad = ["core.bare = true"] if values.get("core.bare", "").lower() in ("true", "yes", "on", "1") else []
+    return bad + ([f"core.worktree = {values['core.worktree']}"] if "core.worktree" in values else [])
+
 def doctor(reg, repo="."):
     print(f"agent doctor · python {sys.version.split()[0]} · {sys.platform}")
     missing = 0
@@ -529,6 +550,13 @@ def doctor(reg, repo="."):
         say("ok", "claude allow", "agy -p allowed")
     elif agy:
         say("warn", "claude allow", "add Bash(agy -p:*) to ~/.claude/settings.json permissions.allow")
+
+    config = shared_git_config(repo)
+    if config:
+        bad = git_config_problems(config)
+        say("warn" if bad else "ok", "shared git config",
+            f"{config}: {'; '.join(bad)}. Every worktree sees it: tell the owner, do not edit it from a session" if bad
+            else "no core.bare or core.worktree")
 
     kit = kit_state(repo)
     level = "skip" if kit and kit[0].startswith("not adopted") else "warn" if kit else "ok"

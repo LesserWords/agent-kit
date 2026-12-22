@@ -53,7 +53,7 @@ Rules that never change with the route: review agents run on `heavy` set explici
 
 ## When to use Fable 5.2
 
-Decided 2026-12-17. Fable 5.2 (`claude-fable-5-2`) stays **out of the registry**: `heavy` remains Opus 5.5 and the router never picks Fable. Choose it by hand, per session, for the cases below.
+Decided 2026-12-17. Fable 5.2 (`claude-fable-5-2`) stays **out of the registry**: `heavy` remains Opus 5.6 and the router never picks Fable. Choose it by hand, per session, for the cases below.
 
 **Use Fable 5.2 for:**
 - **Framing work that is still open:** the goal is known but not the approach, the problem statement or the trade-offs. Planning and design of M/L work with several readings (the `grilling` step), ADRs, architecture choices, scope maps for Multi-session delivery.
@@ -61,7 +61,7 @@ Decided 2026-12-17. Fable 5.2 (`claude-fable-5-2`) stays **out of the registry**
 - **Cross-domain synthesis:** strategy or product questions that pull from several fields, where Opus tends to stay narrow and miss edge cases at the concept level.
 - **Taste-led creative and visual direction** in the Workshop (site or deck design, art direction) when no brand system fixes the choices yet. With a brand kit in place, Opus follows it as well.
 
-**Keep Opus 5.5 (or the routed tier) for:**
+**Keep Opus 5.6 (or the routed tier) for:**
 - **Implementation**, including the orchestrator that dispatches and merges implementer sessions. Opus executes a specified plan about as well, faster, and at half the price per token; Fable can loop on well-trodden code.
 - **Reviews.** They stay `heavy` (Opus) and pinned, as [Review policy](docs/review-policy.md) says. A Fable second read of a branch is optional, only on a decision-heavy change, never instead of the pinned review.
 - **Anything already well specified** (detailed brief, skill or template that makes the decisions): Fable adds cost without a quality gain there.
@@ -69,7 +69,7 @@ Decided 2026-12-17. Fable 5.2 (`claude-fable-5-2`) stays **out of the registry**
 **How to run it:**
 - **Give it the goal, not the steps.** Prompts written for older models are too prescriptive and flatten Fable's advantage; state outcome, constraints and success criteria, and leave the approach to it.
 - **Effort:** start Fable at `high`; go to `xhigh` only where a gain is measured. Fable at `medium`/`high` is the replacement for Opus at `xhigh` on hard work, not for Opus at `medium`.
-- **Cost:** Fable costs 2× Opus 5.5 per token ($8/$40 vs $4/$20 per MTok). Per task it is only cheaper when it replaces Opus running at a high effort; where Opus at `medium` already does the job, Fable costs more.
+- **Cost:** Fable costs 2× Opus 5.6 per token ($8/$40 vs $4/$20 per MTok). Per task it is only cheaper when it replaces Opus running at a high effort; where Opus at `medium` already does the job, Fable costs more.
 - **Switch at session boundaries, not mid-session.** A switch makes the new model re-read the whole conversation at full input price (the cache is per model). Hand off through a written artifact (plan, design doc, issue) and start a fresh session on the other model.
 - **Egress:** Fable 5.2 needs 30-day retention on the API (no zero data retention), so it is reachable only through the `anthropic` provider or a Claude subscription, never through the `zdr` OpenRouter route. Check the repo's egress class before sending private material.
 
@@ -91,17 +91,17 @@ providers:               # who serves the model; key_env names a variable, the k
     key_env: ANTHROPIC_API_KEY
     data_policy: contract
     efforts: [low, medium, high, xhigh, max]
-    tiers: {fast: claude-haiku-5-5, default: claude-sonnet-5-5, heavy: claude-opus-5-5}
+    tiers: {fast: claude-haiku-5-5, default: claude-sonnet-5-6, heavy: claude-opus-5-6}
   openrouter:
     key_env: OPENROUTER_API_KEY
     data_policy: zdr
     requires: "OpenRouter privacy settings: Zero Data Retention endpoints only, no prompt training"
     efforts: [low, medium, high]
-    tiers: {fast: anthropic/claude-haiku-5.5, default: anthropic/claude-sonnet-5.5, heavy: anthropic/claude-opus-5.5}
+    tiers: {fast: anthropic/claude-haiku-5.5, default: anthropic/claude-sonnet-5.6, heavy: anthropic/claude-opus-5.6}
   antigravity:           # Google quota through the agy sign-in
     data_policy: retains           # consumer terms: treat as kept; open repos only
     efforts: [low, medium, high]
-    tiers: {fast: gemini-4-neon-low, default: "claude-sonnet-5-5-{effort}", heavy: "claude-opus-5-5-{effort}"}
+    tiers: {fast: gemini-4-neon-low, default: "claude-sonnet-5-5-{effort}", heavy: "claude-opus-5-5-{effort}"}   # 5.5 on purpose: agy has no 5.6 as of 2026-12-21
   local:                 # Ollama on this machine
     data_policy: local
     efforts: [low, medium]
