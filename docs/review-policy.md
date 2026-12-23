@@ -77,7 +77,7 @@ The aim is the most complete delivery with the fewest owner interactions. Fewer 
 |---|---|
 | A question the plan could have asked | The questions asked before a plan. |
 | An approval that is always yes | A standing rule with its conditions, written where the repo keeps its rules. The owner sets it. An agent never grants one to itself. |
-| A close-out message | The session's last message carries the receipt without being asked: merged, pushed, status updated, worktree clean. |
+| A close-out message | A session the owner started closes itself without being asked: it confirms the work is done, pushes its branches, cleans what it made, gives the receipt in its last message (merged, pushed, status updated, worktree clean) and archives itself when the archive gate passes (Multi-session delivery, Phase 4). |
 | A correction | A finding, with origin and destination. |
 
 - Read the count together with the criteria met on first delivery and the defects found after acceptance. A lower count with more escaped defects is worse.
