@@ -18,6 +18,9 @@ description: Agent kit UI quality. The definition of done for any change a perso
 | 6 | **Scored review** | a reviewer that did not write the change, on the heaviest model, scores the rubric with evidence (see [Review policy](review-policy.md)) |
 | 7 | **Report** | in the pull request: the brief, before and after per rubric row and floor number, the screenshots, what was not checked |
 
+### Main visual reference: Wikipedia
+The owner named Wikipedia as the main visual reference for these tools (2026-12-23): a proven look for pages that are read and looked things up in. When a brief names no other design source, take from it: one calm page of text, a path at the top, links in the text as the way to move, a side box for what relates to the page, tables for data, little colour, and colour only where it carries meaning. It is the reference for the look, not the limit for the use: where a tool can do better than a wiki (state on a diagram, a panel that keeps the place, the keyboard, an answer in one click), it should, and the brief says where.
+
 A touch-up (copy, one colour, one spacing fix) runs steps 3, 4 and 7. A new interface or a redesign shows step 1 to the owner before any code.
 
 ### Interaction walk (step 5, for any page that writes)
