@@ -76,6 +76,15 @@ Decided 2026-12-17. Fable 5.2 (`claude-fable-5-2`) stays **out of the registry**
 
 **Review trigger:** revisit after a month of use, or when Fable's price changes or a new Opus ships. If Fable planning sessions are clearly paying off, add a `frontier` tier to the registry for `design` and `orchestration` planning (router and its tests change with it).
 
+## Data behind model decisions
+
+Rule, set by the owner on 2026-12-23: **every decision about models or AI usage is based on the data published by [Artificial Analysis](https://artificialanalysis.ai/) and [OpenRouter](https://openrouter.ai/data).** It covers which model fills a tier, adding or dropping a provider, routing and effort rules, using a model outside the registry, and the models named in a plan, a benchmark or a cost estimate.
+
+- **Read both before proposing the change.** Artificial Analysis for quality, speed and price per model and provider; OpenRouter for what is used in practice and at what price.
+- **Record the evidence with the decision:** the figure, the page and the date read, in the ADR, the note or the registry comment that carries it.
+- **Not a basis on their own:** a vendor's claims about its own model, or what an agent remembers about a model. A measurement made here (route log, a benchmark on the owner's data) is cited beside the two sources, not in their place.
+- **When the two sources lack the model or the measure,** say so and mark the decision provisional, with the date to look again.
+
 ## Plug in a model, provider or tool
 
 A different model for a tier or a new provider: [Providers](docs/providers.md). A new tool: [Harnesses](docs/harnesses.md). Run the router's tests after any registry change.
