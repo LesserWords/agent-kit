@@ -36,6 +36,16 @@ A keyboard walk on a fast server passes pages that fail in real use. Run these t
 - **Each check is proved once**: remove the fix and see the test fail.
 - **The tests hold on a busy machine**: wait on a condition, never on a fixed time; change a file before the click whose answer must hold the change, not after.
 
+### Reading walk (step 5, for any page that loads views by address)
+Learned on the Brain page of the first brain. Keep these as tests too, on fixed answers:
+
+- **Answers in the wrong order**: open one item, then another, and let the first answer come last. The page shows the last one asked for.
+- **Typing while something loads**: put the cursor in the search field, type, and let the late answer arrive. Every letter stays in the field, and the page does not scroll.
+- **Back to the same place**: from the middle of a long item, by a link and by a new search; also with content that grows after it is drawn (diagrams, images), a list that was made longer, filters, and an opened section. Compare the position of a line on the screen, not the scroll number.
+- **A sticky bar**: `scroll-padding` on the page makes a field inside the bar scroll the page at each key. Give the room to the things in the page (`scroll-margin-top`), the main region included, and size it for the bar when it wraps.
+- **A link by name**: with two items of one name, a near name, and the same name in another source. Where the page knows the item's address, link by the address and not by the name.
+- **A server that refuses, and one that never answers**: each says so in words and offers a next step.
+
 ## Rubric
 
 Ten rows, each 0 to 4 (0 broken, 1 poor, 2 passable, 3 good, 4 nothing to fix). Every score under 3 cites evidence: a screenshot region, a number or a line.
