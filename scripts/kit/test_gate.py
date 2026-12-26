@@ -1,7 +1,6 @@
 """The agent-kit gate: areas, receipt, lock, disk floor, partial, carry-over, CI plan, hook.
 Run: uv run --with pyyaml scripts/kit/test_gate.py"""
 import io
-import json
 import os
 import shutil
 import subprocess

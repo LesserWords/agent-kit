@@ -503,9 +503,14 @@ def test_doctor_reads_the_shared_git_config_from_a_worktree():
             git("config", "--file", str(config), "core.worktree", "elsewhere")
             before = config.read_bytes()
             assert ar.git_config_problems(ar.shared_git_config(wt)) == ["core.bare = true", "core.worktree = elsewhere"]
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                ar.doctor(REG, str(wt))
+            out, real = io.StringIO(), ar.run
+            # the real agy starts its MCP servers and leaves them running, inside this run's temporary folder
+            ar.run = lambda cmd, **kw: (1, "") if Path(cmd[0]).stem == "agy" else real(cmd, **kw)
+            try:
+                with contextlib.redirect_stdout(out):
+                    ar.doctor(REG, str(wt))
+            finally:
+                ar.run = real
             assert "[warn] shared git config:" in out.getvalue(), out.getvalue()
             assert config.read_bytes() == before
     finally:
